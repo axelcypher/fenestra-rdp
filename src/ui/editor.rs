@@ -97,6 +97,54 @@ impl Editor {
         }
     }
 
+    /// Whether the stored password moves along when user or host change: an existing profile
+    /// that had its password stored (as `old` in `credentials::PasswordChange`).
+    fn can_move(&self) -> bool {
+        self.index.is_some() && self.original.password == PasswordMode::Stored
+    }
+
+    /// Whether the page offers *Entfernen*: only an existing profile has an entry of its own to
+    /// remove (the plan removes nothing for a new one), and a typed password replaces it anyway.
+    fn can_remove(&self) -> bool {
+        self.can_move() && matches!(self.stored, Ok(true)) && self.password.is_empty()
+    }
+
+    /// What happens to the stored password on save, in the words of the page. Follows
+    /// `credentials::PasswordChange::plan`: a typed password wins over *Entfernen*, an entry
+    /// another profile uses stays.
+    fn password_status(&self) -> (Tone, String) {
+        let can_move = self.can_move();
+        let kept_for = |name: &String| format!("„{name}“ nutzt dasselbe Passwort; es bleibt gespeichert.");
+        if self.profile.password == PasswordMode::Ask {
+            return match (&self.stored, &self.shared_with) {
+                (Ok(true), Some(other)) if can_move => (Tone::Info, kept_for(other)),
+                (Ok(true), None) if can_move => (
+                    Tone::Warning,
+                    "Das gespeicherte Passwort wird beim Speichern entfernt; FreeRDP fragt dann bei jeder Verbindung."
+                        .to_owned(),
+                ),
+                _ => (Tone::Info, "FreeRDP fragt bei jeder Verbindung nach dem Passwort.".to_owned()),
+            };
+        }
+        let target = credentials::target(&self.profile);
+        let same_place = credentials::same_target(&credentials::target(&self.original), &target);
+        match (&self.stored, &self.shared_with) {
+            _ if !self.password.is_empty() => {
+                (Tone::Info, format!("Das neue Passwort wird beim Speichern als {target} abgelegt."))
+            }
+            (_, Some(other)) if self.forget_password => (Tone::Info, kept_for(other)),
+            _ if self.forget_password => (Tone::Warning, "Wird beim Speichern entfernt.".to_owned()),
+            (Err(e), _) => (Tone::Error, e.clone()),
+            (Ok(true), _) if same_place => (Tone::Ok, format!("In der Anmeldeinformationsverwaltung als {target}")),
+            (Ok(true), Some(other)) if can_move => (
+                Tone::Info,
+                format!("Wird beim Speichern nach {target} kopiert; „{other}“ nutzt weiter den bisherigen Eintrag."),
+            ),
+            (Ok(true), None) if can_move => (Tone::Info, format!("Wird beim Speichern nach {target} verschoben.")),
+            _ => (Tone::Warning, "Noch nicht gespeichert. Fenestra fragt beim Verbinden einmal.".to_owned()),
+        }
+    }
+
     /// Takes the text fields into the profile; problems of the number fields are returned.
     pub fn apply_fields(&mut self) -> Vec<Problem> {
         let mut problems = Vec::new();
@@ -256,48 +304,22 @@ impl Editor {
                 ui.radio_value(&mut p.password, PasswordMode::Stored, "Gespeichert");
                 ui.radio_value(&mut p.password, PasswordMode::Ask, "Jedes Mal fragen");
             });
-            // The stored password moves along when user or host change (an existing profile that
-            // kept its password); see `credentials::PasswordChange`.
-            let can_move = self.index.is_some() && self.original.password == PasswordMode::Stored;
-            let kept_for = |name: &String| format!("„{name}“ nutzt dasselbe Passwort; es bleibt gespeichert.");
-            if p.password == PasswordMode::Stored {
-                let target = credentials::target(p);
-                let same_place = credentials::same_target(&credentials::target(&self.original), &target);
-                let not_yet =
-                    || (Tone::Warning, "Noch nicht gespeichert. Fenestra fragt beim Verbinden einmal.".to_owned());
-                // In the order of `PasswordChange::plan`: a typed password wins over *Entfernen*.
-                let status = match (&self.stored, &self.shared_with) {
-                    _ if !self.password.is_empty() => {
-                        (Tone::Info, format!("Das neue Passwort wird beim Speichern als {target} abgelegt."))
-                    }
-                    (_, Some(other)) if self.forget_password => (Tone::Info, kept_for(other)),
-                    _ if self.forget_password => (Tone::Warning, "Wird beim Speichern entfernt.".to_owned()),
-                    (Err(e), _) => (Tone::Error, e.clone()),
-                    (Ok(true), _) if same_place => {
-                        (Tone::Ok, format!("In der Anmeldeinformationsverwaltung als {target}"))
-                    }
-                    (Ok(true), Some(other)) if can_move => (
-                        Tone::Info,
-                        format!(
-                            "Wird beim Speichern nach {target} kopiert; „{other}“ nutzt weiter den bisherigen Eintrag."
-                        ),
-                    ),
-                    (Ok(true), None) if can_move => {
-                        (Tone::Info, format!("Wird beim Speichern nach {target} verschoben."))
-                    }
-                    _ => not_yet(),
-                };
-                kit::row(ui, "", None, None, |ui| {
-                    ui.label(RichText::new(status.1).size(theme::SMALL_SIZE).color(status.0.color()));
-                });
+            let (tone, text) = self.password_status();
+            let color = if tone == Tone::Info && self.profile.password == PasswordMode::Ask {
+                palette().weak
+            } else {
+                tone.color()
+            };
+            kit::row(ui, "", None, None, |ui| {
+                ui.label(RichText::new(text).size(theme::SMALL_SIZE).color(color));
+            });
+            if self.profile.password == PasswordMode::Stored {
                 kit::row(ui, "Neues Passwort", Some("Leer lassen, um das gespeicherte zu behalten."), None, |ui| {
                     kit::password_field(ui, &mut self.password, 220.0);
                     if !self.password.is_empty() {
                         self.forget_password = false;
                     }
-                    // Only an existing profile has an entry of its own to remove (the plan
-                    // removes nothing for a new one).
-                    if can_move && matches!(self.stored, Ok(true)) && self.password.is_empty() {
+                    if self.can_remove() {
                         if !self.forget_password && kit::danger(ui, "Entfernen").clicked() {
                             self.forget_password = true;
                         } else if self.forget_password && kit::button(ui, "Behalten").clicked() {
@@ -305,21 +327,8 @@ impl Editor {
                         }
                     }
                 });
-            } else {
-                let (tone, text) = match (&self.stored, &self.shared_with) {
-                    (Ok(true), Some(other)) if can_move => (Tone::Info, kept_for(other)),
-                    (Ok(true), None) if can_move => (
-                        Tone::Warning,
-                        "Das gespeicherte Passwort wird beim Speichern entfernt; FreeRDP fragt dann bei jeder Verbindung."
-                            .to_owned(),
-                    ),
-                    _ => (Tone::Info, "FreeRDP fragt bei jeder Verbindung nach dem Passwort.".to_owned()),
-                };
-                let color = if tone == Tone::Info { palette().weak } else { tone.color() };
-                kit::row(ui, "", None, None, |ui| {
-                    ui.label(RichText::new(text).size(theme::SMALL_SIZE).color(color));
-                });
             }
+            let p = &mut self.profile;
             kit::separator(ui);
             kit::row(ui, "Zertifikat", Some(certificate_help(p.certificate)), None, |ui| {
                 egui::ComboBox::from_id_salt("certificate")
@@ -614,6 +623,37 @@ mod tests {
         let mut e = Editor::new(None, profile, &store());
         e.password.text_mut().push_str("a\nb");
         assert_eq!(e.problems(&[]).len(), 1);
+    }
+
+    /// I2-N3: the status says what `credentials::PasswordChange::plan` does.
+    #[test]
+    fn the_password_status_follows_the_plan() {
+        let s = store();
+        let profile = Profile { name: "A".into(), host: "pc".into(), username: "u".into(), ..Profile::default() };
+        s.write(&credentials::target(&profile), "u", &Secret::new("pw".into())).unwrap();
+
+        let mut e = Editor::new(Some(0), profile.clone(), &s);
+        assert_eq!(e.password_status().0, Tone::Ok);
+        assert!(e.can_remove());
+        e.forget_password = true;
+        assert_eq!(e.password_status().1, "Wird beim Speichern entfernt.");
+        e.shared_with = Some("B".into());
+        assert!(e.password_status().1.contains("„B“"), "a shared entry stays");
+        // A typed password wins over *Entfernen* (the plan writes it, removes nothing).
+        e.password.text_mut().push_str("neu");
+        assert!(e.password_status().1.starts_with("Das neue Passwort"));
+        assert!(!e.can_remove());
+
+        // A new profile offers no *Entfernen* (the plan has no old entry to remove).
+        let e = Editor::new(None, profile.clone(), &s);
+        assert!(!e.can_remove());
+
+        // A changed user moves the entry; *Jedes Mal fragen* removes it.
+        let mut e = Editor::new(Some(0), profile, &s);
+        e.profile.username = "v".into();
+        assert!(e.password_status().1.contains("verschoben"));
+        e.profile.password = PasswordMode::Ask;
+        assert_eq!(e.password_status().0, Tone::Warning);
     }
 
     #[test]

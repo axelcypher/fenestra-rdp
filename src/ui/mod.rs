@@ -414,7 +414,8 @@ impl App {
                 if self.notice.as_ref().is_some_and(|n| n.tone != Tone::Warning) {
                     self.notice = None;
                 }
-                if self.config.minimize_on_connect {
+                // A warning from saving stays visible: the window is not minimized for it.
+                if self.config.minimize_on_connect && self.notice.is_none() {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                     self.minimized_by_us.store(true, Ordering::SeqCst);
                 }

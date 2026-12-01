@@ -89,6 +89,12 @@ Umschalttaste + Enter bzw. G, Scancodes) an das Sitzungsfenster.
   ein Stück davon übrig lassen.
 * **Passwortfelder ohne Rückgängig**: egui merkt sich Eingaben für Strg+Z im Speicher des
   Textfelds; `kit::password_field` leert diesen Verlauf nach jeder Eingabe, damit kein Passwort
-  dort liegen bleibt. Alle Passwortfelder (Einstellungen und Passwortdialog) nutzen es. Das Feld bearbeitet den `Secret` direkt; Kopien, die egui beim Zeichnen
-  anlegt (Layout-Zwischenspeicher, nur Punkte bei verdeckter Eingabe), überschreibt Fenestra
-  nicht. Das ist hingenommen.
+  dort liegen bleibt. Alle Passwortfelder (Einstellungen und Passwortdialog) nutzen es. Das
+  Feld bearbeitet den `Secret` direkt; Kopien, die egui beim Zeichnen anlegt
+  (Layout-Zwischenspeicher, nur Punkte bei verdeckter Eingabe), überschreibt Fenestra nicht.
+  Das ist hingenommen.
+* **Statustext des Passworts** in den Einstellungen (`Editor::password_status`) folgt
+  `PasswordChange::plan` und ist dagegen getestet; *Entfernen* gibt es nur für bestehende
+  Profile, *Behalten* nimmt es zurück.
+* **Warnung nach dem Speichern** (ein alter Eintrag ließ sich nicht entfernen): Beim Verbinden
+  bleibt sie stehen, und das Hauptfenster wird dann nicht minimiert, damit sie zu sehen ist.

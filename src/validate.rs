@@ -35,8 +35,7 @@ const RESERVED: [(&str, &str); 2] = [
 ];
 
 const RDP_PASSWORD: &str = "Das Passwort gehört in die Anmeldeinformationsverwaltung, nicht in die Argumente.";
-const GATEWAY_PASSWORD: &str =
-    "Ein Gateway-Passwort gehört nicht in die Argumente; FreeRDP fragt beim Verbinden danach.";
+const GATEWAY_PASSWORD: &str = "Ein Gateway-Passwort oder -Token gehört nicht in die Argumente.";
 
 /// Name of a FreeRDP argument (`/name:value`, also with `+` or `-`) and its value.
 fn name_value(arg: &str) -> (&str, Option<&str>) {
@@ -58,8 +57,14 @@ fn name_value(arg: &str) -> (&str, Option<&str>) {
 /// cutting out only the secret part could leave a piece of it behind.
 pub fn secret(arg: &str) -> Option<&'static str> {
     let (name, value) = name_value(arg);
+    // FreeRDP drops quotes around a list element and a `\` before it, so they do not hide a key.
     let has_part = |keys: &[&str]| {
-        value.is_some_and(|v| v.split(',').any(|part| keys.iter().any(|k| part.trim().to_lowercase().starts_with(k))))
+        value.is_some_and(|v| {
+            v.split(',').any(|part| {
+                let part = part.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '\\'));
+                keys.iter().any(|k| part.to_lowercase().starts_with(k))
+            })
+        })
     };
     match name.to_lowercase().as_str() {
         "p" | "password" => Some(RDP_PASSWORD),
@@ -70,9 +75,7 @@ pub fn secret(arg: &str) -> Option<&'static str> {
         "assistance" if value.is_some_and(|v| !v.is_empty()) => {
             Some("Das Passwort der Remoteunterstützung gehört nicht in die Argumente.")
         }
-        "smartcard-logon" if has_part(&["pin:"]) => {
-            Some("Die PIN der Smartcard gehört nicht in die Argumente; FreeRDP fragt beim Verbinden danach.")
-        }
+        "smartcard-logon" if has_part(&["pin:"]) => Some("Die PIN der Smartcard gehört nicht in die Argumente."),
         "proxy" => {
             let rest = value?.split_once("://").map_or(value?, |(_, r)| r);
             let (user_info, _host) = rest.rsplit_once('@')?;
@@ -286,6 +289,10 @@ mod tests {
             "/gateway:g:gw,access-token:geheim,type:http",
             "/gateway:g:gw.example.internal,bearer:geheim",
             "/gateway:g:gw.example.internal,p:'ge,heim'",
+            "/gateway:g:gw.example.internal,\"p:geheim\"",
+            "/gateway:'p:geheim',g:gw.example.internal",
+            "/gateway:g:gw.example.internal,\\p:geheim",
+            "/smartcard-logon:cert:c,\"pin:geheim\"",
             "/smartcard-logon:cert:c,pin:geheim",
             "/proxy:http://u:geheim@proxy.example.internal:8080",
         ];
