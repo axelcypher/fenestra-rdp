@@ -24,7 +24,11 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 
 | Thema | Versuch | Note | Ergebnis | Bericht |
 |-------|---------|------|----------|---------|
+| Erstfassung (PR #1) | 1 | 7.8 | nicht bestanden | [initial-attempt-1.md](initial-attempt-1.md) |
 
 ## Offene Punkte
 
-Noch kein Review.
+Erstfassung (PR #1), nach Versuch 1: alle Befunde (I1-H1, I1-M1, I1-M2, I1-N1 bis I1-N9) sind
+behoben und warten auf die erneute Prüfung. Die Tests des Reviewers stecken jetzt in den
+regulären Tests (`credentials`: nur die Schreibweise geändert; `import`/`validate`:
+Gateway-Passwort).

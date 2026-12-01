@@ -16,7 +16,8 @@ Windows-Anmeldeinformationsverwaltung.
 3. **Aus .bat importieren**: die Zeile aus der bisherigen `.bat` einfügen, etwa
    `start .\freerdp-sdl3.exe /monitors:2 /f /w:1915 /h:1000 /window-position:1920x0 /v:pc.example.internal /u:user@example.com`.
    Fenestra übernimmt Rechner, Benutzer, Monitore, Größe, Position und die übrigen Schalter;
-   Unbekanntes landet unter *Weitere Argumente*, ein Passwort (`/p:`) wird nie übernommen.
+   Unbekanntes landet unter *Weitere Argumente*, ein Passwort (`/p:`, auch für Gateway oder
+   Proxy) wird nie übernommen.
 4. **Verbinden**: Beim ersten Mal fragt Fenestra einmal nach dem Passwort und legt es in der
    Anmeldeinformationsverwaltung ab (Eintrag `fenestra/<benutzer>@<rechner>`).
 
@@ -44,7 +45,8 @@ sich Fenestra wieder. Die fertige Zeile steht in den Einstellungen der Verbindun
 * **Gespeichert** (Standard): Fenestra liest es beim Verbinden aus der
   Anmeldeinformationsverwaltung und gibt es FreeRDP über die Standardeingabe
   (`/args-from:stdin`), nicht über die Befehlszeile, die andere Programme sehen könnten.
-* **Jedes Mal fragen**: Fenestra speichert nichts; FreeRDP fragt selbst.
+* **Jedes Mal fragen**: Fenestra speichert nichts; FreeRDP fragt selbst. Ein vorher gespeichertes
+  Passwort entfernt Fenestra beim Speichern, wenn keine andere Verbindung es nutzt.
 * Meldet der Server eine falsche Anmeldung, bietet Fenestra *Passwort ändern* an.
 
 ## Konfiguration

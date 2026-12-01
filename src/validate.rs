@@ -1,7 +1,7 @@
 //! Checks a profile before it is saved or connected: every problem with the field it belongs to,
 //! so that the settings can show it next to that field.
 
-use crate::config::{Config, PasswordMode, Profile, SIZE_RANGE};
+use crate::config::{Config, MAX_SIZE, MIN_SIZE, PasswordMode, Profile};
 
 /// The field a problem belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,13 +28,83 @@ impl Problem {
     }
 }
 
-/// Arguments Fenestra sets itself or that would undo how it hands over the password.
-const RESERVED: [(&str, &str); 4] = [
-    ("/p:", "Das Passwort gehört in die Anmeldeinformationsverwaltung, nicht in die Argumente."),
-    ("/password", "Das Passwort gehört in die Anmeldeinformationsverwaltung, nicht in die Argumente."),
-    ("/args-from", "Fenestra übergibt die Argumente selbst über /args-from."),
-    ("/from-stdin", "Fenestra übergibt die Anmeldedaten selbst."),
+/// Arguments Fenestra sets itself.
+const RESERVED: [(&str, &str); 2] = [
+    ("args-from", "Fenestra übergibt die Argumente selbst über /args-from."),
+    ("from-stdin", "Fenestra übergibt die Anmeldedaten selbst."),
 ];
+
+const RDP_PASSWORD: &str = "Das Passwort gehört in die Anmeldeinformationsverwaltung, nicht in die Argumente.";
+const GATEWAY_PASSWORD: &str =
+    "Ein Gateway-Passwort gehört nicht in die Argumente; FreeRDP fragt beim Verbinden danach.";
+
+/// A FreeRDP argument taken apart: `/name:value` into `/`, `name` and `value`.
+struct Parts<'a> {
+    sign: &'a str,
+    name: &'a str,
+    value: Option<&'a str>,
+}
+
+impl<'a> Parts<'a> {
+    fn of(arg: &'a str) -> Self {
+        let arg = arg.trim();
+        let rest = arg.trim_start_matches(['/', '+', '-']);
+        let sign = &arg[..arg.len() - rest.len()];
+        match rest.split_once(':') {
+            Some((name, value)) => Self { sign, name, value: Some(value) },
+            None => Self { sign, name: rest, value: None },
+        }
+    }
+
+    /// The argument with another value.
+    fn with(&self, value: &str) -> String {
+        format!("{}{}:{value}", self.sign, self.name)
+    }
+}
+
+/// A secret in a FreeRDP argument, which must never reach the configuration: the RDP password
+/// (`/p:`, `/password:`), the gateway password (`/gp:`, `p:`, `password:` or `access-token:` in
+/// `/gateway:` or `/g:`), a password hash (`/pth:`), the password of a proxy
+/// (`user:password@` in `/proxy:`), of a remote assistance (`/assistance:`) and a smart card
+/// PIN (`pin:` in `/smartcard-logon:`).
+///
+/// `None` when `arg` holds none. Otherwise what of `arg` is left without the secret (`None`
+/// when the argument is only the secret) and why. Neither ever holds the secret.
+pub fn secret(arg: &str) -> Option<(Option<String>, &'static str)> {
+    let parts = Parts::of(arg);
+    // `name:part,part` without the parts that start with one of `keys`.
+    let without = |keys: &[&str], why: &'static str| {
+        let all: Vec<&str> = parts.value?.split(',').collect();
+        let kept: Vec<&str> =
+            all.iter().copied().filter(|p| !keys.iter().any(|k| p.trim().to_lowercase().starts_with(k))).collect();
+        (kept.len() < all.len()).then(|| ((!kept.is_empty()).then(|| parts.with(&kept.join(","))), why))
+    };
+    match parts.name.to_lowercase().as_str() {
+        "p" | "password" => Some((None, RDP_PASSWORD)),
+        "gp" => Some((None, GATEWAY_PASSWORD)),
+        "pth" => Some((None, "Ein Passwort-Hash gehört nicht in die Argumente.")),
+        "assistance" if parts.value.is_some_and(|v| !v.is_empty()) => {
+            Some((None, "Das Passwort der Remoteunterstützung gehört nicht in die Argumente."))
+        }
+        "gateway" | "g" => without(&["p:", "password:", "access-token:"], GATEWAY_PASSWORD),
+        "smartcard-logon" => without(
+            &["pin:"],
+            "Die PIN der Smartcard gehört nicht in die Argumente; FreeRDP fragt beim Verbinden danach.",
+        ),
+        "proxy" => {
+            let value = parts.value?;
+            let (scheme, rest) = value.split_once("://").map_or(("", value), |(s, r)| (s, r));
+            let (user_info, host) = rest.rsplit_once('@')?;
+            let (user, _) = user_info.split_once(':')?;
+            let scheme = if scheme.is_empty() { String::new() } else { format!("{scheme}://") };
+            Some((
+                Some(parts.with(&format!("{scheme}{user}@{host}"))),
+                "Ein Proxy-Passwort gehört nicht in die Argumente.",
+            ))
+        }
+        _ => None,
+    }
+}
 
 /// Whether `text` holds a line break or another control character, which would break the
 /// one-argument-per-line format FreeRDP reads ([`crate::args`]).
@@ -83,13 +153,13 @@ pub fn problems(profile: &Profile, others: &[Profile]) -> Vec<Problem> {
     }
 
     let d = &profile.display;
-    for (value, what) in [(d.width, "Breite"), (d.height, "Höhe")] {
+    for (value, min, what) in [(d.width, MIN_SIZE.0, "Breite"), (d.height, MIN_SIZE.1, "Höhe")] {
         if let Some(v) = value
-            && !SIZE_RANGE.contains(&v)
+            && !(min..=MAX_SIZE).contains(&v)
         {
             out.push(Problem::new(
                 Field::Size,
-                format!("Die {what} muss zwischen {} und {} Pixeln liegen.", SIZE_RANGE.start(), SIZE_RANGE.end()),
+                format!("Die {what} muss zwischen {min} und {MAX_SIZE} Pixeln liegen."),
             ));
         }
     }
@@ -115,8 +185,11 @@ pub fn problems(profile: &Profile, others: &[Profile]) -> Vec<Problem> {
             ));
             continue;
         }
-        let lower = a.to_lowercase();
-        if let Some((_, why)) = RESERVED.iter().find(|(prefix, _)| lower.starts_with(prefix)) {
+        let name = Parts::of(a).name;
+        if let Some((_, why)) = secret(a) {
+            // Only the name: the value is the secret.
+            out.push(Problem::new(Field::ExtraArgs, format!("/{name}: {why}")));
+        } else if let Some((_, why)) = RESERVED.iter().find(|(reserved, _)| name.eq_ignore_ascii_case(reserved)) {
             out.push(Problem::new(Field::ExtraArgs, format!("{a}: {why}")));
         } else if !(a.starts_with('/') || a.starts_with('+') || a.starts_with('-')) {
             out.push(Problem::new(Field::ExtraArgs, format!("{a}: FreeRDP-Argumente beginnen mit /, + oder -.")));
@@ -189,6 +262,14 @@ mod tests {
         let p =
             Profile { display: Display { width: Some(50), height: Some(1000), ..Display::default() }, ..ok_profile() };
         assert_eq!(fields(&p, &[]), [Field::Size]);
+        // The smallest window Fenestra still recognizes as the session (I1-N6).
+        let size = |w, h| Profile {
+            display: Display { width: Some(w), height: Some(h), ..Display::default() },
+            ..ok_profile()
+        };
+        assert!(fields(&size(MIN_SIZE.0, MIN_SIZE.1), &[]).is_empty());
+        assert_eq!(fields(&size(MIN_SIZE.0 - 1, MIN_SIZE.1), &[]), [Field::Size]);
+        assert_eq!(fields(&size(MIN_SIZE.0, MIN_SIZE.1 - 1), &[]), [Field::Size]);
         let drives = vec![Drive { name: "a,b".into(), path: "C:\\".into() }, Drive::default()];
         let p = Profile { resources: Resources { drives, ..Resources::default() }, ..ok_profile() };
         assert_eq!(fields(&p, &[]), [Field::Drives, Field::Drives]);
@@ -211,6 +292,34 @@ mod tests {
         let found = problems(&p, &[]);
         assert_eq!(found.len(), 4, "{found:?}");
         assert!(found.iter().all(|f| f.field == Field::ExtraArgs));
+    }
+
+    #[test]
+    fn no_secret_reaches_the_configuration_or_a_message() {
+        let cases = [
+            ("/p:geheim", None),
+            ("/gp:geheim", None),
+            ("/pth:geheim", None),
+            ("/assistance:geheim", None),
+            ("/gateway:g:gw.example.internal,u:u,p:geheim", Some("/gateway:g:gw.example.internal,u:u")),
+            ("/g:p:geheim", None),
+            ("/gateway:g:gw,access-token:geheim,type:http", Some("/gateway:g:gw,type:http")),
+            ("/smartcard-logon:cert:c,pin:geheim", Some("/smartcard-logon:cert:c")),
+            ("/proxy:http://u:geheim@proxy.example.internal:8080", Some("/proxy:http://u@proxy.example.internal:8080")),
+        ];
+        for (arg, kept) in cases {
+            let (left, why) = secret(arg).unwrap_or_else(|| panic!("{arg} holds a secret"));
+            assert_eq!(left.as_deref(), kept, "{arg}");
+            assert!(!why.contains("geheim"));
+            let p = Profile { extra_args: vec![arg.into()], ..ok_profile() };
+            let found = problems(&p, &[]);
+            assert_eq!(found.len(), 1, "{arg}: {found:?}");
+            assert!(!found[0].message.contains("geheim"), "{}", found[0].message);
+        }
+        for arg in ["/password-is-pin", "/gateway:g:gw,u:u", "/proxy:http://proxy.example.internal:8080", "/assistance"]
+        {
+            assert_eq!(secret(arg), None, "{arg}");
+        }
     }
 
     #[test]

@@ -2,9 +2,11 @@
 //! from the `.bat` to Fenestra is one paste.
 //!
 //! Known arguments become the matching settings, unknown ones go to the extra arguments. A
-//! password (`/p:`) is never taken over: it belongs in the Credential Manager.
+//! password (`/p:`) is never taken over: it belongs in the Credential Manager. Other secrets
+//! (gateway or proxy password, ..., see [`validate::secret`]) are left out as well.
 
 use crate::config::{Audio, CertificateMode, DisplayMode, Drive, PasswordMode, Position, Profile, Resources};
+use crate::validate;
 
 /// A profile read from a command line, and what the reader noticed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +117,10 @@ pub fn import(line: &str) -> Imported {
             p.domain = v.to_owned();
         } else if value(arg, "p").is_some() || value(arg, "password").is_some() {
             notes.push("Das Passwort aus der Befehlszeile wurde nicht übernommen. Fenestra speichert es in der Anmeldeinformationsverwaltung.".to_owned());
+        } else if let Some((kept, why)) = validate::secret(arg) {
+            // Any other secret (gateway, proxy, ...) is left out; the rest of the argument stays.
+            notes.push(format!("Nicht übernommen: {why}"));
+            p.extra_args.extend(kept);
         } else if let Some(v) = value(arg, "port") {
             p.port = v.parse().ok();
         } else if is_switch(arg, "f") {
@@ -238,6 +244,19 @@ mod tests {
         assert!(!format!("{profile:?}").contains("geheim"));
         assert_eq!(notes.len(), 1);
         assert!(!notes[0].contains("geheim"));
+    }
+
+    #[test]
+    fn other_secrets_are_left_out_and_the_rest_kept() {
+        let line =
+            "freerdp-sdl3.exe /v:pc.example.internal /u:u /gp:geheim /gateway:g:gw.example.internal,u:u,p:geheim2";
+        let Imported { profile, notes } = import(line);
+        assert_eq!(profile.extra_args, ["/gateway:g:gw.example.internal,u:u"]);
+        assert!(notes.iter().all(|n| !n.contains("geheim")), "{notes:?}");
+        let mut config = crate::config::Config::default();
+        config.profiles.push(Profile { name: "A".into(), ..profile });
+        assert!(!config.to_toml().is_ok_and(|t| t.contains("geheim")));
+        assert!(crate::validate::problems_in(&config, 0).is_empty());
     }
 
     #[test]

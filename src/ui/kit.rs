@@ -4,6 +4,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui, Vec2};
 
 use super::theme::{self, LABEL_WIDTH, RADIUS, palette};
+use crate::secret::Secret;
 
 /// The title of a page with a line below it in the secondary colour.
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
@@ -69,6 +70,16 @@ pub fn field(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
         .min_size(Vec2::new(0.0, theme::INPUT_HEIGHT))
         .vertical_align(egui::Align::Center)
         .margin(Margin::symmetric(10, 2))
+}
+
+/// A password field ([`field`] in password mode). egui keeps an undo history with copies of
+/// the text of every field; a password field keeps none (Fenestra drops it after each frame).
+pub fn password_field(ui: &mut Ui, secret: &mut Secret, width: f32) -> egui::Response {
+    let output = field(secret.text_mut()).password(true).desired_width(width).show(ui);
+    let mut state = output.state;
+    state.set_undoer(Default::default());
+    state.store(ui.ctx(), output.response.id);
+    output.response
 }
 
 /// The frame of a dialog: the popup look with room around the content.

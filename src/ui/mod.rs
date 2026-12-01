@@ -16,7 +16,7 @@ use self::editor::{Action, Editor, MonitorList};
 use self::kit::Tone;
 use self::theme::{icon, palette};
 use self::toolbar::{Inbox, Toolbar};
-use crate::config::{Config, DisplayMode, PasswordMode, Profile, ToolbarMode};
+use crate::config::{Config, DisplayMode, PasswordMode, Profile, Stamp, ToolbarMode};
 use crate::credentials::{self, CredentialStore};
 use crate::exit_code::{self, Kind};
 use crate::platform::{self, Hwnd};
@@ -168,6 +168,9 @@ struct App {
     config_path: Option<PathBuf>,
     /// Why the configuration could not be read; nothing is saved until it is repaired.
     config_error: Option<String>,
+    /// What the file held when it was read or last written (a second Fenestra must not be
+    /// overwritten).
+    config_stamp: Stamp,
     store: Arc<dyn CredentialStore>,
     program: Option<PathBuf>,
     program_check: ProgramCheck,
@@ -184,6 +187,8 @@ struct App {
     quit_confirmed: bool,
     /// Connect to this profile as soon as no session of it runs any more.
     pending_connect: Option<String>,
+    /// The settings a toolbar asked for while another page was open; shown when it closes.
+    pending_settings: Option<String>,
     /// Started with `--connect`: end when the connection ends normally.
     exit_after: bool,
     inbox: Inbox,
@@ -210,16 +215,17 @@ impl App {
         let has_icons = theme::install_fonts(&cc.egui_ctx, &theme::windows_font_dir());
         let main_window = main_window_handle(cc);
         let config_path = crate::config::config_path();
-        let (config, config_error) = match config_path.as_deref().map(Config::load) {
-            Some(Ok(config)) => (config, None),
-            Some(Err(e)) => (Config::default(), Some(e.to_string())),
-            None => (Config::default(), Some("Der Ordner %APPDATA% ist unbekannt.".to_owned())),
+        let (config, config_stamp, config_error) = match config_path.as_deref().map(Config::load_stamped) {
+            Some(Ok((config, stamp))) => (config, stamp, None),
+            Some(Err(e)) => (Config::default(), Stamp::default(), Some(e.to_string())),
+            None => (Config::default(), Stamp::default(), Some("Der Ordner %APPDATA% ist unbekannt.".to_owned())),
         };
         let program = freerdp::find(config.freerdp.as_deref());
         let mut app = Self {
             config,
             config_path,
             config_error,
+            config_stamp,
             store: credentials::system_store(),
             program,
             program_check: Arc::new(Mutex::new(None)),
@@ -235,6 +241,7 @@ impl App {
             quit_when_closed: false,
             quit_confirmed: false,
             pending_connect: None,
+            pending_settings: None,
             exit_after: false,
             inbox: Arc::new(Mutex::new(Vec::new())),
             main_window,
@@ -289,25 +296,35 @@ impl App {
         });
     }
 
-    fn save_config(&self) -> Result<(), String> {
+    fn save_config(&mut self) -> Result<(), String> {
         if let Some(e) = &self.config_error {
             return Err(format!("Nicht gespeichert, weil die Konfiguration fehlerhaft ist: {e}"));
         }
         let path = self.config_path.as_deref().ok_or("Der Ordner für die Konfiguration ist unbekannt.")?;
-        self.config.save(path).map_err(|e| e.to_string())
+        self.config_stamp = self.config.save_checked(path, &self.config_stamp).map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     fn running(&self, profile: &str) -> Option<&Session> {
         self.sessions.iter().find(|s| s.profile.to_lowercase() == profile.to_lowercase())
     }
 
-    /// Whether another profile than `index` uses the Credential Manager entry `target`.
-    fn target_shared(&self, target: &str, index: Option<usize>) -> bool {
-        self.config
-            .profiles
-            .iter()
-            .enumerate()
-            .any(|(i, p)| Some(i) != index && p.password == PasswordMode::Stored && credentials::target(p) == target)
+    /// Another profile than `index` that uses the Credential Manager entry `target`.
+    fn target_shared(&self, target: &str, index: Option<usize>) -> Option<&Profile> {
+        self.config.profiles.iter().enumerate().find_map(|(i, p)| {
+            (Some(i) != index
+                && p.password == PasswordMode::Stored
+                && credentials::same_target(&credentials::target(p), target))
+            .then_some(p)
+        })
+    }
+
+    /// The settings page of `profile` (`index`: its place, `None` for a new one).
+    fn editor(&self, index: Option<usize>, profile: Profile) -> Editor {
+        let mut editor = Editor::new(index, profile, &self.store);
+        editor.running = self.running(&editor.original.name).is_some();
+        editor.shared_with = self.target_shared(&credentials::target(&editor.original), index).map(|p| p.name.clone());
+        editor
     }
 
     // -----------------------------------------------------------------------------------------
@@ -322,7 +339,8 @@ impl App {
         };
         let profile = self.config.profiles[index].clone();
         if let Some(session) = self.running(&profile.name) {
-            if let Some(w) = session.control().state().window {
+            let window = session.control().state().window;
+            if let Some(w) = window {
                 platform::restore(w.hwnd);
             }
             return;
@@ -330,7 +348,7 @@ impl App {
         let problems = validate::problems_in(&self.config, index);
         if let Some(first) = problems.first() {
             self.notice = Some(Notice::error(format!("„{}“ ist unvollständig: {}", profile.name, first.message)));
-            self.page = Page::Edit(Box::new(Editor::new(Some(index), profile, &self.store)));
+            self.page = Page::Edit(Box::new(self.editor(Some(index), profile)));
             return;
         }
         let Some(program) = self.program.clone() else {
@@ -459,6 +477,7 @@ impl App {
             let bar = Toolbar {
                 control: s.control().clone(),
                 profile: s.profile.clone(),
+                title: s.toolbar_title(),
                 has_icons: self.has_icons,
                 inbox: self.inbox.clone(),
                 main_window: self.main_window,
@@ -478,11 +497,20 @@ impl App {
             match request {
                 toolbar::Request::OpenSettings(name) => {
                     self.minimized_by_us.store(false, Ordering::SeqCst);
-                    if let Some(i) = self.config.profiles.iter().position(|p| p.name == name) {
-                        self.open_editor(Some(i));
+                    // A page in use is not thrown away: the settings open when it closes.
+                    match &self.page {
+                        Page::List => self.open_settings(&name),
+                        Page::Edit(e) if e.index.is_some() && e.original.name == name => {}
+                        _ => self.pending_settings = Some(name),
                     }
                 }
             }
+        }
+    }
+
+    fn open_settings(&mut self, name: &str) {
+        if let Some(i) = self.config.profiles.iter().position(|p| p.name.to_lowercase() == name.to_lowercase()) {
+            self.open_editor(Some(i));
         }
     }
 
@@ -491,9 +519,7 @@ impl App {
             Some(p) => p.clone(),
             None => Profile { name: self.config.free_name("Verbindung"), ..Profile::default() },
         };
-        let mut editor = Editor::new(index, profile, &self.store);
-        editor.running = self.running(&editor.original.name).is_some();
-        self.page = Page::Edit(Box::new(editor));
+        self.page = Page::Edit(Box::new(self.editor(index, profile)));
     }
 
     // -----------------------------------------------------------------------------------------
@@ -502,7 +528,7 @@ impl App {
 
     /// Saves the profile of the editor (and its password); returns the name to connect to when
     /// asked. On failure the editor stays open with the reason.
-    fn save_editor(&mut self, editor: &mut Editor) -> Result<String, String> {
+    fn save_editor(&mut self, editor: &mut Editor) -> Result<(String, Option<String>), String> {
         let others: Vec<Profile> = self
             .config
             .profiles
@@ -517,43 +543,42 @@ impl App {
         let mut profile = editor.profile.clone();
         profile.name = profile.name.trim().to_owned();
         profile.host = profile.host.trim().to_owned();
-        let old = credentials::target(&editor.original);
-        let new = credentials::target(&profile);
-        let old_shared = self.target_shared(&old, editor.index);
-        let store = &*self.store;
-        let had_old = editor.index.is_some() && editor.original.password == PasswordMode::Stored;
-        if editor.forget_password && !old_shared {
-            store.delete(&old).map_err(|e| e.to_string())?;
-        }
-        if profile.password == PasswordMode::Stored {
-            if !editor.password.is_empty() {
-                store.write(&new, profile.username.trim(), &editor.password).map_err(|e| e.to_string())?;
-                if had_old && old != new && !old_shared && !editor.forget_password {
-                    store.delete(&old).map_err(|e| e.to_string())?;
-                }
-            } else if had_old && old != new && !editor.forget_password {
-                if old_shared {
-                    if let Some(secret) = store.read(&old).map_err(|e| e.to_string())?
-                        && !store.exists(&new).map_err(|e| e.to_string())?
-                    {
-                        store.write(&new, profile.username.trim(), &secret).map_err(|e| e.to_string())?;
-                    }
-                } else {
-                    credentials::rename(store, &old, &new, profile.username.trim()).map_err(|e| e.to_string())?;
-                }
-            }
-        }
+        // What happens to the stored password (credentials::PasswordChange): adding steps
+        // before the configuration is written and undone if that fails, removals after it.
+        let old = (editor.index.is_some() && editor.original.password == PasswordMode::Stored)
+            .then(|| credentials::target(&editor.original));
+        let change = credentials::PasswordChange {
+            old_shared: old.as_ref().is_some_and(|o| self.target_shared(o, editor.index).is_some()),
+            old,
+            new: (profile.password == PasswordMode::Stored)
+                .then(|| (credentials::target(&profile), profile.username.trim().to_owned())),
+            typed: !editor.password.is_empty(),
+            forget: editor.forget_password,
+        };
         let before = self.config.clone();
         match editor.index {
             Some(i) if i < self.config.profiles.len() => self.config.profiles[i] = profile.clone(),
             _ => self.config.profiles.push(profile.clone()),
         }
-        if let Err(e) = self.save_config() {
-            self.config = before;
-            return Err(e);
-        }
+        let store = self.store.clone();
+        let saved = credentials::apply(&*store, &change.plan(), &editor.password, || self.save_config());
+        let warning = match saved {
+            Ok(warning) => warning,
+            Err(e) => {
+                self.config = before;
+                return Err(e);
+            }
+        };
         editor.password.wipe();
-        Ok(profile.name)
+        // A running session keeps its profile under the new name.
+        if editor.index.is_some() && !editor.original.name.is_empty() {
+            for session in &mut self.sessions {
+                if session.profile == editor.original.name {
+                    session.profile.clone_from(&profile.name);
+                }
+            }
+        }
+        Ok((profile.name, warning))
     }
 
     fn remove_profile(&mut self, index: usize) {
@@ -567,7 +592,7 @@ impl App {
             return;
         }
         if profile.password == PasswordMode::Stored
-            && !self.target_shared(&target, None)
+            && self.target_shared(&target, None).is_none()
             && let Err(e) = self.store.delete(&target)
         {
             self.notice = Some(Notice::error(e.to_string()));
@@ -1031,7 +1056,7 @@ impl App {
             ListAction::Duplicate(i) => {
                 if let Some(p) = self.config.profiles.get(i).cloned() {
                     let copy = Profile { name: self.config.free_name(&p.name), ..p };
-                    let mut editor = Editor::new(None, copy, &self.store);
+                    let mut editor = self.editor(None, copy);
                     editor.original.name.clear();
                     self.page = Page::Edit(Box::new(editor));
                 }
@@ -1107,7 +1132,10 @@ impl eframe::App for App {
                         Page::Edit(editor)
                     }
                     Some(action @ (Action::Save | Action::SaveAndConnect)) => match self.save_editor(&mut editor) {
-                        Ok(name) => {
+                        Ok((name, warning)) => {
+                            if let Some(w) = warning {
+                                self.notice = Some(Notice { tone: Tone::Warning, ..Notice::error(w) });
+                            }
                             if action == Action::SaveAndConnect {
                                 let old = editor.original.name.clone();
                                 match self.running(&old).or_else(|| self.running(&name)) {
@@ -1130,7 +1158,7 @@ impl eframe::App for App {
             }
             Page::Import(mut text) => match self.import_page(ui, &mut text) {
                 Some(Some(profile)) => {
-                    let mut editor = Editor::new(None, profile, &self.store);
+                    let mut editor = self.editor(None, profile);
                     editor.original.name.clear();
                     Page::Edit(Box::new(editor))
                 }
@@ -1149,6 +1177,12 @@ impl eframe::App for App {
         // A page the toolbar opened in the meantime wins over the page drawn.
         if matches!(self.page, Page::List) {
             self.page = page;
+        }
+        // Settings the toolbar asked for while another page was open.
+        if matches!(self.page, Page::List)
+            && let Some(name) = self.pending_settings.take()
+        {
+            self.open_settings(&name);
         }
         self.prompt_window(ctx);
         self.remove_window(ctx);

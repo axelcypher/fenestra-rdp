@@ -51,23 +51,32 @@ pub struct Candidate {
     pub minimized: bool,
     /// Whether the client area covers its whole monitor.
     pub fullscreen: bool,
+    /// Whether the title is the SDL client's title of a session (`FreeRDP: <host>`, see
+    /// [`SESSION_TITLE`]); its dialogs have other titles.
+    pub titled: bool,
 }
 
+/// The start of the SDL client's session window title (`sdl_window_get_title`: `FreeRDP: ` and
+/// the host, unless `/title:` sets another one).
+pub const SESSION_TITLE: &str = "FreeRDP:";
+
 /// FreeRDP's connection, password and certificate dialogs are small windows of the same process;
-/// the session window is at least this large.
-pub const MIN_SESSION_SIZE: (i32, i32) = (480, 320);
+/// the session window is at least this large (the settings do not allow a smaller session,
+/// [`crate::config::MIN_SIZE`]).
+pub const MIN_SESSION_SIZE: (i32, i32) = (crate::config::MIN_SIZE.0 as i32, crate::config::MIN_SIZE.1 as i32);
 
 /// The session window among the windows of a FreeRDP process: the largest one that is at least
-/// [`MIN_SESSION_SIZE`]; a minimized window counts (its last size is unknown, so it wins only
+/// [`MIN_SESSION_SIZE`], preferring windows with the session title (a large dialog of the client
+/// is not the session); a minimized window counts (its last size is unknown, so it wins only
 /// when nothing else qualifies).
 pub fn pick_session_window(candidates: &[Candidate]) -> Option<Candidate> {
     let big = |c: &&Candidate| c.client.width() >= MIN_SESSION_SIZE.0 && c.client.height() >= MIN_SESSION_SIZE.1;
-    candidates
-        .iter()
-        .filter(big)
-        .max_by_key(|c| c.client.area())
-        .or_else(|| candidates.iter().find(|c| c.minimized))
-        .copied()
+    let largest = |titled: bool| {
+        candidates.iter().filter(big).filter(|c| !titled || c.titled).max_by_key(|c| c.client.area()).copied()
+    };
+    largest(true)
+        .or_else(|| largest(false))
+        .or_else(|| candidates.iter().filter(|c| c.minimized).max_by_key(|c| c.titled).copied())
 }
 
 /// Where the toolbar of `size` goes over the session's client area: centered at its top edge.
@@ -145,7 +154,19 @@ mod tests {
     use super::*;
 
     fn c(hwnd: Hwnd, w: i32, h: i32, minimized: bool) -> Candidate {
-        Candidate { hwnd, client: Rect::new(0, 0, w, h), minimized, fullscreen: false }
+        Candidate { hwnd, client: Rect::new(0, 0, w, h), minimized, fullscreen: false, titled: false }
+    }
+
+    #[test]
+    fn a_large_dialog_does_not_beat_the_titled_session_window() {
+        let dialog = c(1, 900, 700, false);
+        let session = Candidate { titled: true, ..c(2, 640, 480, false) };
+        assert_eq!(pick_session_window(&[dialog, session]).map(|w| w.hwnd), Some(2));
+        // With /title: the session has another title: the largest window counts.
+        assert_eq!(pick_session_window(&[dialog, c(3, 640, 480, false)]).map(|w| w.hwnd), Some(1));
+        // The smallest session the settings allow is found.
+        let smallest = c(4, MIN_SESSION_SIZE.0, MIN_SESSION_SIZE.1, false);
+        assert_eq!(pick_session_window(&[smallest]).map(|w| w.hwnd), Some(4));
     }
 
     #[test]

@@ -22,3 +22,5 @@ Alle nennenswerten Änderungen an Fenestra. Format nach
 - Meldungen in Klartext, wie eine Verbindung endete, mit dem Protokoll von FreeRDP (Passwörter
   darin unkenntlich).
 - `--connect <Name>` für Verknüpfungen.
+- Schutz vor zwei gleichzeitig laufenden Fenestra: Wer die Konfiguration inzwischen geändert hat,
+  wird nicht überschrieben.

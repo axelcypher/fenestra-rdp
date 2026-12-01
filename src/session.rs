@@ -92,7 +92,8 @@ pub struct State {
     pub log: VecDeque<String>,
     /// Whether the toolbar stays open (the user pinned it).
     pub pinned: bool,
-    /// The toolbar's window and whether the watcher shows it.
+    /// The toolbar's window (the toolbar registers it from the UI thread,
+    /// [`Control::set_toolbar_window`]) and whether the watcher shows it.
     pub toolbar: Option<Hwnd>,
     pub toolbar_shown: bool,
     /// How many times FreeRDP was started (1 + reconnections).
@@ -168,6 +169,12 @@ impl Control {
         }
     }
 
+    /// The toolbar's own window, found and prepared by the toolbar on the UI thread; the watcher
+    /// only moves and hides it, asynchronously.
+    pub fn set_toolbar_window(&self, hwnd: Hwnd) {
+        self.state().toolbar = Some(hwnd);
+    }
+
     /// Pins the toolbar open or lets it hide again.
     pub fn set_pinned(&self, pinned: bool) {
         self.state().pinned = pinned;
@@ -211,13 +218,8 @@ impl Session {
         }));
         let control = Control { state, notify };
         let child = launch(&program, &payload, &control)?;
-        let watcher = Watcher {
-            control: control.clone(),
-            program,
-            payload,
-            toolbar_title: toolbar_title(id),
-            toolbar_enabled: toolbar != ToolbarMode::Off,
-        };
+        let watcher =
+            Watcher { control: control.clone(), program, payload, toolbar_enabled: toolbar != ToolbarMode::Off };
         std::thread::Builder::new()
             .name(format!("fenestra-session-{id}"))
             .spawn(move || watcher.run(child))
@@ -230,7 +232,7 @@ impl Session {
         &self.control
     }
 
-    /// The title of this session's toolbar window (how the watcher finds it).
+    /// The title of this session's toolbar window (how the toolbar finds its own window).
     pub fn toolbar_title(&self) -> String {
         toolbar_title(self.id)
     }
@@ -266,11 +268,7 @@ fn launch(program: &std::path::Path, payload: &Payload, control: &Control) -> Re
     .flatten()
     {
         let log = control.clone();
-        let _ = std::thread::Builder::new().name("fenestra-log".into()).spawn(move || {
-            for line in BufReader::new(stream).lines().map_while(Result::ok) {
-                log.state().push_log(&line);
-            }
-        });
+        let _ = std::thread::Builder::new().name("fenestra-log".into()).spawn(move || read_log(stream, &log));
     }
     let mut state = control.state();
     state.pid = Some(child.id());
@@ -280,12 +278,25 @@ fn launch(program: &std::path::Path, payload: &Payload, control: &Control) -> Re
     Ok(child)
 }
 
+/// Reads FreeRDP's output into the log line by line until the stream ends; a line that is not
+/// UTF-8 (a Windows message in the ANSI code page) is kept with replacement characters.
+fn read_log(stream: impl Read, log: &Control) {
+    let mut reader = BufReader::new(stream);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => log.state().push_log(&String::from_utf8_lossy(&line)),
+        }
+    }
+}
+
 /// The watcher thread of one session.
 struct Watcher {
     control: Control,
     program: PathBuf,
     payload: Payload,
-    toolbar_title: String,
     toolbar_enabled: bool,
 }
 
@@ -297,7 +308,6 @@ struct Tick {
     reconnect: bool,
     placed: Option<(i32, i32)>,
     raised: Option<Instant>,
-    prepared: Option<Hwnd>,
 }
 
 impl Watcher {
@@ -383,19 +393,12 @@ impl Watcher {
 
     /// Shows the toolbar centered at the top of the session while the session is in the
     /// foreground and not minimized; hides it otherwise (it must not float over other programs).
+    ///
+    /// The toolbar belongs to the UI thread, which takes the state's lock in every frame: the
+    /// lock is never held during a window call, and the calls on the toolbar are asynchronous.
     fn place_toolbar(&self, pid: u32, window: Option<Candidate>, t: &mut Tick) {
-        let toolbar = {
-            let mut s = self.control.state();
-            if s.toolbar.is_none_or(|h| !platform::is_window(h)) {
-                s.toolbar = platform::own_window(&self.toolbar_title);
-            }
-            s.toolbar
-        };
-        let Some(tb) = toolbar else { return };
-        if t.prepared != Some(tb) {
-            platform::prepare_toolbar(tb);
-            t.prepared = Some(tb);
-        }
+        let toolbar = self.control.state().toolbar;
+        let Some(tb) = toolbar.filter(|h| platform::is_window(*h)) else { return };
         let foreground = platform::foreground_pid();
         let show = window.filter(|w| !w.minimized && t.close_asked.is_none()).filter(|_| foreground == Some(pid));
         match show {
@@ -420,11 +423,14 @@ impl Watcher {
     }
 
     fn hide_toolbar(&self) {
-        let mut s = self.control.state();
-        if let Some(tb) = s.toolbar {
+        let toolbar = {
+            let mut s = self.control.state();
+            s.toolbar_shown = false;
+            s.toolbar
+        };
+        if let Some(tb) = toolbar {
             platform::hide(tb);
         }
-        s.toolbar_shown = false;
     }
 
     fn end(&self, code: Option<i32>, by_user: bool, error: Option<String>) {

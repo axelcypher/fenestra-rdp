@@ -13,7 +13,12 @@ use serde::{Deserialize, Serialize};
 pub const DEFAULT_PORT: u16 = 3389;
 
 /// Window sizes FreeRDP accepts for `/w:` and `/h:`.
-pub const SIZE_RANGE: std::ops::RangeInclusive<u32> = 200..=16384;
+/// The smallest session window (width, height): FreeRDP's dialogs are smaller, and Fenestra
+/// tells the session window by its size ([`crate::platform::pick_session_window`]).
+pub const MIN_SIZE: (u32, u32) = (480, 320);
+
+/// The largest width or height FreeRDP is given.
+pub const MAX_SIZE: u32 = 16384;
 
 /// Everything Fenestra keeps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -251,6 +256,25 @@ pub enum ConfigError {
     Write { path: PathBuf, source: std::io::Error },
     #[error("die Konfiguration kann nicht in TOML umgewandelt werden: {0}")]
     Serialize(String),
+    #[error(
+        "{path} wurde inzwischen außerhalb dieses Fensters geändert (etwa von einem zweiten Fenestra). \
+         Fenestra speichert nicht darüber; bitte Fenestra neu starten."
+    )]
+    Changed { path: PathBuf },
+}
+
+/// What the file held when Fenestra read or last wrote it (`None`: there was no file). A save
+/// compares it with the file, so that two Fenestra windows do not overwrite each other.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stamp(Option<String>);
+
+/// The text of `path`; `None` when there is no file.
+fn read_text(path: &Path) -> Result<Option<String>, ConfigError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(ConfigError::Read { path: path.to_owned(), source }),
+    }
 }
 
 /// The folder of Fenestra's files: `%APPDATA%\Fenestra` (elsewhere `$XDG_CONFIG_HOME/fenestra`,
@@ -280,11 +304,17 @@ const HEADER: &str = "# Fenestra: Verbindungen zu FreeRDP.\n\
 impl Config {
     /// Reads `path`; a missing file is an empty configuration.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).map_err(|message| ConfigError::Parse { path: path.to_owned(), message }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(source) => Err(ConfigError::Read { path: path.to_owned(), source }),
-        }
+        Self::load_stamped(path).map(|(config, _)| config)
+    }
+
+    /// Like [`Self::load`], with what the file held, for [`Self::save_checked`].
+    pub fn load_stamped(path: &Path) -> Result<(Self, Stamp), ConfigError> {
+        let text = read_text(path)?;
+        let config = match &text {
+            Some(t) => Self::parse(t).map_err(|message| ConfigError::Parse { path: path.to_owned(), message })?,
+            None => Self::default(),
+        };
+        Ok((config, Stamp(text)))
     }
 
     /// Reads a configuration from TOML.
@@ -301,6 +331,19 @@ impl Config {
     /// Writes the configuration to `path`: first to a temporary file next to it, then moved over
     /// the old file, so that a crash never leaves half a file.
     pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+        self.write(path).map(|_| ())
+    }
+
+    /// Like [`Self::save`], but only when the file still holds what `stamp` says (nobody else
+    /// changed it since); returns the stamp of the written file.
+    pub fn save_checked(&self, path: &Path, stamp: &Stamp) -> Result<Stamp, ConfigError> {
+        if read_text(path)? != stamp.0 {
+            return Err(ConfigError::Changed { path: path.to_owned() });
+        }
+        self.write(path).map(|text| Stamp(Some(text)))
+    }
+
+    fn write(&self, path: &Path) -> Result<String, ConfigError> {
         let text = self.to_toml()?;
         let write_err = |source| ConfigError::Write { path: path.to_owned(), source };
         if let Some(dir) = path.parent() {
@@ -311,7 +354,8 @@ impl Config {
         file.write_all(text.as_bytes()).map_err(write_err)?;
         file.sync_all().map_err(write_err)?;
         drop(file);
-        std::fs::rename(&tmp, path).map_err(write_err)
+        std::fs::rename(&tmp, path).map_err(write_err)?;
+        Ok(text)
     }
 
     /// The profile named `name` (ignoring case).
@@ -415,6 +459,28 @@ mod tests {
         sample().save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), sample());
         assert!(!path.with_extension("toml.tmp").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// I1-N8: a second Fenestra changed the file meanwhile.
+    #[test]
+    fn a_save_does_not_overwrite_changes_made_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("fenestra-stamp-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let _ = std::fs::remove_file(&path);
+        let (mut mine, stamp) = Config::load_stamped(&path).unwrap();
+        let stamp = sample().save_checked(&path, &stamp).unwrap();
+        // The other window writes.
+        let mut other = Config::load(&path).unwrap();
+        other.minimize_on_connect = true;
+        other.save(&path).unwrap();
+        mine.minimize_on_connect = false;
+        assert!(matches!(mine.save_checked(&path, &stamp), Err(ConfigError::Changed { .. })));
+        assert!(Config::load(&path).unwrap().minimize_on_connect, "the other change is kept");
+        // With the current stamp it saves.
+        let (_, fresh) = Config::load_stamped(&path).unwrap();
+        mine.save_checked(&path, &fresh).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -3,8 +3,10 @@
 //!
 //! It is a deferred egui viewport, so it is drawn on its own, also while the main window is
 //! minimized. Where it is, whether it is shown and that it stays on top is the session watcher's
-//! job ([`crate::session`]); this module only draws it and answers clicks. A click never
-//! activates it (the watcher gives it `WS_EX_NOACTIVATE`), so the session keeps the keyboard.
+//! job ([`crate::session`]); this module draws it, answers clicks and, on its first frame, finds
+//! its own window and makes it a toolbar (`WS_EX_NOACTIVATE`, so a click never takes the keyboard
+//! from the session). That happens here on the UI thread, which owns the window; the watcher only
+//! moves and hides it asynchronously.
 //!
 //! Unless it is pinned, it shrinks to a handle at the top edge a moment after the pointer left it
 //! and opens again when the pointer touches the handle.
@@ -43,6 +45,8 @@ pub type Inbox = Arc<Mutex<Vec<Request>>>;
 pub struct Toolbar {
     pub control: Control,
     pub profile: String,
+    /// The title of its window ([`crate::session::toolbar_title`]), to find it.
+    pub title: String,
     pub has_icons: bool,
     pub inbox: Inbox,
     pub main_window: Option<Hwnd>,
@@ -81,7 +85,9 @@ impl Toolbar {
         theme::follow(ctx);
         let p = palette();
         let now = ctx.input(|i| i.time);
-        let id = egui::Id::new("fenestra-toolbar");
+        self.register_window();
+        // Every toolbar has its own memory (the viewports share one egui context).
+        let id = egui::Id::new(("fenestra-toolbar", ctx.viewport_id()));
         let mut memory: Memory = ctx.data_mut(|d| d.get_temp(id)).unwrap_or_default();
         if !memory.started {
             memory.started = true;
@@ -125,6 +131,18 @@ impl Toolbar {
         }
     }
 
+    /// Finds this toolbar's window, prepares it and hands it to the watcher, until it is known.
+    fn register_window(&self) {
+        let known = self.control.state().toolbar;
+        if known.is_some_and(platform::is_window) {
+            return;
+        }
+        if let Some(hwnd) = platform::own_window(&self.title) {
+            platform::prepare_toolbar(hwnd);
+            self.control.set_toolbar_window(hwnd);
+        }
+    }
+
     fn bar(&self, ui: &mut egui::Ui, pinned: bool, since: Option<Instant>) {
         let p = palette();
         ui.horizontal_centered(|ui| {
@@ -133,7 +151,7 @@ impl Toolbar {
             ui.painter().circle_filled(dot.center(), 4.0, p.ok);
             let clock = since.map(|s| duration(s.elapsed().as_secs())).unwrap_or_default();
             // The hint of the button under the pointer replaces name and time.
-            let hint_id = egui::Id::new("fenestra-toolbar-hint");
+            let hint_id = egui::Id::new(("fenestra-toolbar-hint", ui.ctx().viewport_id()));
             let hint: Option<String> = ui.ctx().data(|d| d.get_temp(hint_id));
             let status = hint.unwrap_or_else(|| format!("{}  {clock}", self.profile));
             let width = if self.has_icons { 180.0 } else { 200.0 };

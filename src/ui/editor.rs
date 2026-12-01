@@ -56,6 +56,8 @@ pub struct Editor {
     pub forget_password: bool,
     /// Whether a password is stored for the user and host the page opened with.
     stored: Result<bool, String>,
+    /// Another profile that uses the same stored password (it then stays when this one lets go).
+    pub shared_with: Option<String>,
     /// Whether a session of this profile runs (offers "save and reconnect").
     pub running: bool,
     /// A remark after an action (for example a failed save).
@@ -89,6 +91,7 @@ impl Editor {
             password: Secret::with_capacity(),
             forget_password: false,
             stored,
+            shared_with: None,
             running: false,
             message: None,
         }
@@ -253,23 +256,41 @@ impl Editor {
                 ui.radio_value(&mut p.password, PasswordMode::Stored, "Gespeichert");
                 ui.radio_value(&mut p.password, PasswordMode::Ask, "Jedes Mal fragen");
             });
+            // The stored password moves along when user or host change (an existing profile that
+            // kept its password); see `credentials::PasswordChange`.
+            let can_move = self.index.is_some() && self.original.password == PasswordMode::Stored;
+            let kept_for = |name: &String| format!("„{name}“ nutzt dasselbe Passwort; es bleibt gespeichert.");
             if p.password == PasswordMode::Stored {
                 let target = credentials::target(p);
-                let same_place = credentials::target(&self.original) == target;
-                let status = match (&self.stored, same_place, self.forget_password) {
-                    (_, _, true) => (Tone::Warning, "Wird beim Speichern entfernt.".to_owned()),
-                    (Ok(true), true, _) => (Tone::Ok, format!("In der Anmeldeinformationsverwaltung als {target}")),
-                    (Ok(true), false, _) => (Tone::Info, format!("Wird beim Speichern nach {target} verschoben.")),
-                    (Ok(false), _, _) => {
-                        (Tone::Warning, "Noch nicht gespeichert. Fenestra fragt beim Verbinden einmal.".to_owned())
+                let same_place = credentials::same_target(&credentials::target(&self.original), &target);
+                let not_yet =
+                    || (Tone::Warning, "Noch nicht gespeichert. Fenestra fragt beim Verbinden einmal.".to_owned());
+                let status = match (&self.stored, &self.shared_with) {
+                    (_, Some(other)) if self.forget_password => (Tone::Info, kept_for(other)),
+                    _ if self.forget_password => (Tone::Warning, "Wird beim Speichern entfernt.".to_owned()),
+                    _ if !self.password.is_empty() => {
+                        (Tone::Info, format!("Das neue Passwort wird beim Speichern als {target} abgelegt."))
                     }
-                    (Err(e), _, _) => (Tone::Error, e.clone()),
+                    (Err(e), _) => (Tone::Error, e.clone()),
+                    (Ok(true), _) if same_place => {
+                        (Tone::Ok, format!("In der Anmeldeinformationsverwaltung als {target}"))
+                    }
+                    (Ok(true), Some(other)) if can_move => (
+                        Tone::Info,
+                        format!(
+                            "Wird beim Speichern nach {target} kopiert; „{other}“ nutzt weiter den bisherigen Eintrag."
+                        ),
+                    ),
+                    (Ok(true), None) if can_move => {
+                        (Tone::Info, format!("Wird beim Speichern nach {target} verschoben."))
+                    }
+                    _ => not_yet(),
                 };
                 kit::row(ui, "", None, None, |ui| {
                     ui.label(RichText::new(status.1).size(theme::SMALL_SIZE).color(status.0.color()));
                 });
                 kit::row(ui, "Neues Passwort", Some("Leer lassen, um das gespeicherte zu behalten."), None, |ui| {
-                    ui.add(kit::field(self.password.text_mut()).password(true).desired_width(220.0));
+                    kit::password_field(ui, &mut self.password, 220.0);
                     if matches!(self.stored, Ok(true))
                         && !self.forget_password
                         && kit::danger(ui, "Entfernen").clicked()
@@ -278,8 +299,18 @@ impl Editor {
                     }
                 });
             } else {
+                let (tone, text) = match (&self.stored, &self.shared_with) {
+                    (Ok(true), Some(other)) if can_move => (Tone::Info, kept_for(other)),
+                    (Ok(true), None) if can_move => (
+                        Tone::Warning,
+                        "Das gespeicherte Passwort wird beim Speichern entfernt; FreeRDP fragt dann bei jeder Verbindung."
+                            .to_owned(),
+                    ),
+                    _ => (Tone::Info, "FreeRDP fragt bei jeder Verbindung nach dem Passwort.".to_owned()),
+                };
+                let color = if tone == Tone::Info { palette().weak } else { tone.color() };
                 kit::row(ui, "", None, None, |ui| {
-                    kit::weak(ui, "FreeRDP fragt bei jeder Verbindung nach dem Passwort.");
+                    ui.label(RichText::new(text).size(theme::SMALL_SIZE).color(color));
                 });
             }
             kit::separator(ui);

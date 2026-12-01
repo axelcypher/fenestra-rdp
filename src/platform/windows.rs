@@ -12,10 +12,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
-    GetWindowThreadProcessId, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, MB_ICONERROR, MB_OK, MessageBoxW,
-    PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOPMOST, InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, MB_ICONERROR,
+    MB_OK, MessageBoxW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_APPWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
 
@@ -27,6 +28,16 @@ fn hwnd(h: Hwnd) -> HWND {
 
 fn number(h: HWND) -> Hwnd {
     h.0 as Hwnd
+}
+
+/// The title of `h`, read without a message to the window's thread (`InternalGetWindowText`;
+/// `GetWindowTextW` would send `WM_GETTEXT` to our own windows and wait for the UI thread).
+fn title_of(h: HWND) -> Vec<u16> {
+    let mut buf = [0u16; 256];
+    // SAFETY: `buf` is a valid buffer; the call writes at most its length and returns the count.
+    let len = unsafe { InternalGetWindowText(h, &mut buf) };
+    let len = usize::try_from(len).unwrap_or(0).min(buf.len());
+    buf[..len].to_vec()
 }
 
 /// The visible top-level windows of the process `pid`.
@@ -89,7 +100,9 @@ pub fn session_candidates(pid: u32) -> Vec<Candidate> {
             let minimized = unsafe { IsIconic(h) }.as_bool();
             let client = if minimized { Rect::default() } else { client_rect(h)? };
             let fullscreen = !minimized && monitor_rect(h).is_some_and(|m| m == client);
-            Some(Candidate { hwnd: number(h), client, minimized, fullscreen })
+            let session_title: Vec<u16> = super::SESSION_TITLE.encode_utf16().collect();
+            let titled = title_of(h).starts_with(&session_title);
+            Some(Candidate { hwnd: number(h), client, minimized, fullscreen, titled })
         })
         .collect()
 }
@@ -115,8 +128,9 @@ pub fn foreground_pid() -> Option<u32> {
 
 /// Minimizes `h`.
 pub fn minimize(h: Hwnd) {
-    // SAFETY: ShowWindow accepts any handle; a vanished window is ignored.
-    let _ = unsafe { ShowWindow(hwnd(h), SW_MINIMIZE) };
+    // SAFETY: ShowWindowAsync accepts any handle; a vanished window is ignored. Asynchronous: a
+    // hanging FreeRDP must not hang Fenestra.
+    let _ = unsafe { ShowWindowAsync(hwnd(h), SW_MINIMIZE) };
 }
 
 /// Asks `h` to close: the SDL client then ends the RDP session cleanly.
@@ -171,11 +185,7 @@ pub fn own_window(title: &str) -> Option<Hwnd> {
         if owner != search.pid {
             return BOOL(1);
         }
-        let mut buf = [0u16; 128];
-        // SAFETY: `buf` is a valid buffer; the call writes at most its length.
-        let len = unsafe { GetWindowTextW(h, &mut buf) };
-        let len = usize::try_from(len).unwrap_or(0).min(buf.len());
-        if buf[..len] == search.title[..] {
+        if title_of(h) == search.title {
             search.found = Some(h);
             return BOOL(0);
         }
@@ -188,7 +198,8 @@ pub fn own_window(title: &str) -> Option<Hwnd> {
 }
 
 /// Makes `h` a toolbar: no taskbar button, never activated by a click (the session keeps the
-/// keyboard), rounded corners.
+/// keyboard), rounded corners. Called on the UI thread that owns `h` (`SetWindowLongPtrW` sends
+/// messages to the owning thread and waits for them).
 pub fn prepare_toolbar(h: Hwnd) {
     let h = hwnd(h);
     // SAFETY: reading and writing the extended style of our own window.
@@ -215,16 +226,19 @@ pub fn prepare_toolbar(h: Hwnd) {
 
 /// Moves the toolbar `h` to `x, y` (screen pixels), above all other windows, without activating
 /// it, and shows it.
+///
+/// Asynchronous (`SWP_ASYNCWINDOWPOS`): the watcher thread calls it for a window of the UI
+/// thread and must never wait for that thread.
 pub fn place_toolbar(h: Hwnd, x: i32, y: i32) {
-    // SAFETY: SetWindowPos on our own window; failures (a closed window) are ignored.
-    let _ =
-        unsafe { SetWindowPos(hwnd(h), Some(HWND_TOPMOST), x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW) };
+    let flags = SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS;
+    // SAFETY: SetWindowPos accepts any handle; failures (a closed window) are ignored.
+    let _ = unsafe { SetWindowPos(hwnd(h), Some(HWND_TOPMOST), x, y, 0, 0, flags) };
 }
 
-/// Hides `h`.
+/// Hides `h` without waiting for the thread that owns it.
 pub fn hide(h: Hwnd) {
-    // SAFETY: ShowWindow accepts any handle.
-    let _ = unsafe { ShowWindow(hwnd(h), SW_HIDE) };
+    // SAFETY: ShowWindowAsync accepts any handle.
+    let _ = unsafe { ShowWindowAsync(hwnd(h), SW_HIDE) };
 }
 
 /// The outer rectangle of `h`.
@@ -241,13 +255,15 @@ pub fn is_window(h: Hwnd) -> bool {
     unsafe { IsWindow(Some(hwnd(h))) }.as_bool()
 }
 
-/// Shows `h` again when it is minimized and brings it to the front.
+/// Shows `h` again when it is minimized and brings it to the front. Asynchronous, because it is
+/// called for windows of other threads (the main window from a watcher, FreeRDP's window from
+/// the UI thread).
 pub fn restore(h: Hwnd) {
     let h = hwnd(h);
-    // SAFETY: plain window calls on our own main window.
+    // SAFETY: plain window calls that accept any handle.
     unsafe {
         if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = ShowWindowAsync(h, SW_RESTORE);
         }
         let _ = SetForegroundWindow(h);
     }

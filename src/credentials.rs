@@ -52,16 +52,142 @@ pub fn system_store() -> Arc<dyn CredentialStore> {
     }
 }
 
-/// Moves the password when the user or host of a profile changed: from `old` to `new`, unless
-/// a password is already stored as `new`. Returns whether something was moved.
-pub fn rename(store: &dyn CredentialStore, old: &str, new: &str, username: &str) -> Result<bool, CredentialError> {
-    if old == new || store.exists(new)? {
-        return Ok(false);
+/// Whether two entry names name the same entry: the Credential Manager ignores case.
+pub fn same_target(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+/// What saving the settings of a profile means for its stored password.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PasswordChange {
+    /// The entry the profile used before (it was saved with a stored password).
+    pub old: Option<String>,
+    /// Whether another profile still uses the old entry; then it stays.
+    pub old_shared: bool,
+    /// The entry and user name of the profile after saving; `None` when it no longer keeps a
+    /// password (*Jedes Mal fragen*).
+    pub new: Option<(String, String)>,
+    /// Whether a new password was typed.
+    pub typed: bool,
+    /// Whether the user asked to remove the stored password.
+    pub forget: bool,
+}
+
+/// One step on the Credential Manager.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// Store the typed password as `target`.
+    Write { target: String, username: String },
+    /// Copy the password of `from` to `to`, unless `to` holds one already.
+    Copy { from: String, to: String, username: String },
+    /// Remove `target`.
+    Delete { target: String },
+}
+
+impl PasswordChange {
+    /// The steps: first those that add (they can be undone), then those that remove.
+    ///
+    /// * A typed password is stored at the new entry.
+    /// * Otherwise, when user or host changed, the password moves to the new entry (copied, and
+    ///   the old entry removed unless another profile uses it).
+    /// * The old entry is removed when the profile no longer uses it (new entry, *Entfernen*,
+    ///   *Jedes Mal fragen*) and no other profile does. Names differing only in case are the
+    ///   same entry.
+    pub fn plan(&self) -> Vec<Step> {
+        let mut steps = Vec::new();
+        let still_used = match (&self.old, &self.new) {
+            (Some(old), Some((new, _))) => same_target(old, new) && !self.forget,
+            _ => false,
+        };
+        if let Some((new, username)) = &self.new {
+            if self.typed {
+                steps.push(Step::Write { target: new.clone(), username: username.clone() });
+            } else if let Some(old) = &self.old
+                && !self.forget
+                && !same_target(old, new)
+            {
+                steps.push(Step::Copy { from: old.clone(), to: new.clone(), username: username.clone() });
+            }
+        }
+        if let Some(old) = &self.old {
+            let replaced_in_place = self.typed && self.new.as_ref().is_some_and(|(new, _)| same_target(old, new));
+            if !self.old_shared && !still_used && !replaced_in_place {
+                steps.push(Step::Delete { target: old.clone() });
+            }
+        }
+        steps
     }
-    let Some(secret) = store.read(old)? else { return Ok(false) };
-    store.write(new, username, &secret)?;
-    store.delete(old)?;
-    Ok(true)
+}
+
+/// How to take back an adding step.
+enum Undo {
+    Delete(String),
+    Restore(String, String, Secret),
+}
+
+fn undo_all(store: &dyn CredentialStore, undo: Vec<Undo>) {
+    for step in undo.into_iter().rev() {
+        let _ = match step {
+            Undo::Delete(target) => store.delete(&target),
+            Undo::Restore(target, username, secret) => store.write(&target, &username, &secret),
+        };
+    }
+}
+
+/// Carries out `steps` around `commit` (saving the configuration).
+///
+/// The adding steps come first; if one of them or `commit` fails, what they changed is undone
+/// and the error returned, so a failed save leaves the Credential Manager as it was. The
+/// removing steps follow only after `commit` succeeded; as the configuration is saved by then,
+/// their failures come back as a warning.
+pub fn apply(
+    store: &dyn CredentialStore,
+    steps: &[Step],
+    typed: &Secret,
+    commit: impl FnOnce() -> Result<(), String>,
+) -> Result<Option<String>, String> {
+    let mut undo = Vec::new();
+    let mut add = || -> Result<(), CredentialError> {
+        for step in steps {
+            match step {
+                Step::Write { target, username } => {
+                    let before = store.read(target)?;
+                    store.write(target, username, typed)?;
+                    undo.push(match before {
+                        Some(old) => Undo::Restore(target.clone(), username.clone(), old),
+                        None => Undo::Delete(target.clone()),
+                    });
+                }
+                Step::Copy { from, to, username } => {
+                    if store.exists(to)? {
+                        continue;
+                    }
+                    if let Some(secret) = store.read(from)? {
+                        store.write(to, username, &secret)?;
+                        undo.push(Undo::Delete(to.clone()));
+                    }
+                }
+                Step::Delete { .. } => {}
+            }
+        }
+        Ok(())
+    };
+    if let Err(e) = add() {
+        undo_all(store, undo);
+        return Err(e.to_string());
+    }
+    if let Err(e) = commit() {
+        undo_all(store, undo);
+        return Err(e);
+    }
+    let failed: Vec<String> = steps
+        .iter()
+        .filter_map(|step| match step {
+            Step::Delete { target } => store.delete(target).err().map(|e| format!("{target}: {e}")),
+            _ => None,
+        })
+        .collect();
+    Ok((!failed.is_empty()).then(|| format!("Gespeichert, aber nicht entfernt: {}", failed.join("; "))))
 }
 
 /// A store in memory.
@@ -217,16 +343,154 @@ mod tests {
         assert!(!s.exists("fenestra/e@b").unwrap(), "an empty value counts as missing");
     }
 
-    #[test]
-    fn rename_moves_the_password_once() {
+    const PW: &str = "pw";
+
+    fn store_with(entries: &[(&str, &str)]) -> MemoryStore {
         let s = MemoryStore::default();
-        s.write("fenestra/a@old", "a", &Secret::new("pw".into())).unwrap();
-        assert!(rename(&s, "fenestra/a@old", "fenestra/a@new", "a").unwrap());
-        assert_eq!(s.targets(), ["fenestra/a@new"]);
-        assert!(!rename(&s, "fenestra/a@old", "fenestra/a@new", "a").unwrap());
-        // An existing password at the new name is kept.
-        s.write("fenestra/a@old", "a", &Secret::new("other".into())).unwrap();
-        assert!(!rename(&s, "fenestra/a@old", "fenestra/a@new", "a").unwrap());
-        assert_eq!(s.read("fenestra/a@new").unwrap().unwrap().expose(), "pw");
+        for (target, pw) in entries {
+            s.write(target, "u", &Secret::new((*pw).into())).unwrap();
+        }
+        s
+    }
+
+    fn read(s: &MemoryStore, target: &str) -> Option<String> {
+        s.read(target).unwrap().map(|p| p.expose().to_owned())
+    }
+
+    fn change(old: Option<&str>, new: Option<&str>, typed: bool, forget: bool) -> PasswordChange {
+        PasswordChange {
+            old: old.map(str::to_owned),
+            old_shared: false,
+            new: new.map(|n| (n.to_owned(), "u".to_owned())),
+            typed,
+            forget,
+        }
+    }
+
+    fn save(s: &MemoryStore, c: &PasswordChange, typed: &str) -> Result<Option<String>, String> {
+        apply(s, &c.plan(), &Secret::new(typed.into()), || Ok(()))
+    }
+
+    #[test]
+    fn a_new_profile_stores_the_typed_password() {
+        let s = MemoryStore::default();
+        save(&s, &change(None, Some("fenestra/u@a"), true, false), "neu").unwrap();
+        assert_eq!(read(&s, "fenestra/u@a").as_deref(), Some("neu"));
+    }
+
+    #[test]
+    fn a_new_user_or_host_moves_the_password() {
+        let s = store_with(&[("fenestra/u@old", PW)]);
+        save(&s, &change(Some("fenestra/u@old"), Some("fenestra/u@new"), false, false), "").unwrap();
+        assert_eq!(s.targets(), ["fenestra/u@new"]);
+        assert_eq!(read(&s, "fenestra/u@new").as_deref(), Some(PW));
+        // With a typed password the new one is stored and the old entry goes.
+        let s = store_with(&[("fenestra/u@old", PW)]);
+        save(&s, &change(Some("fenestra/u@old"), Some("fenestra/u@new"), true, false), "neu").unwrap();
+        assert_eq!(s.targets(), ["fenestra/u@new"]);
+        assert_eq!(read(&s, "fenestra/u@new").as_deref(), Some("neu"));
+    }
+
+    /// I1-M2: only the case of the user changed, and a new password was typed.
+    #[test]
+    fn a_change_of_case_only_keeps_the_entry() {
+        let s = store_with(&[("fenestra/User@a", PW)]);
+        let c = change(Some("fenestra/User@a"), Some("fenestra/user@a"), true, false);
+        assert_eq!(c.plan(), [Step::Write { target: "fenestra/user@a".into(), username: "u".into() }]);
+        save(&s, &c, "neu").unwrap();
+        assert_eq!(read(&s, "fenestra/user@a").as_deref(), Some("neu"));
+        // Without a typed password nothing happens.
+        let c = change(Some("fenestra/User@a"), Some("fenestra/user@a"), false, false);
+        assert!(c.plan().is_empty());
+        save(&s, &c, "").unwrap();
+        assert_eq!(read(&s, "fenestra/user@a").as_deref(), Some("neu"));
+    }
+
+    #[test]
+    fn a_shared_entry_is_copied_and_never_removed() {
+        let mut c = change(Some("fenestra/u@old"), Some("fenestra/u@new"), false, false);
+        c.old_shared = true;
+        let s = store_with(&[("fenestra/u@old", PW)]);
+        save(&s, &c, "").unwrap();
+        assert_eq!(s.targets(), ["fenestra/u@new", "fenestra/u@old"]);
+        for (new, forget) in [(Some("fenestra/u@old"), true), (None, false)] {
+            let mut c = change(Some("fenestra/u@old"), new, false, forget);
+            c.old_shared = true;
+            assert!(c.plan().is_empty(), "{c:?}");
+        }
+    }
+
+    /// I1-N1: *Entfernen* and *Jedes Mal fragen* remove an entry no other profile uses.
+    #[test]
+    fn removing_or_asking_every_time_deletes_the_entry() {
+        for c in [
+            change(Some("fenestra/u@a"), Some("fenestra/u@a"), false, true),
+            change(Some("fenestra/u@a"), None, false, false),
+        ] {
+            let s = store_with(&[("fenestra/u@a", PW)]);
+            save(&s, &c, "").unwrap();
+            assert!(s.targets().is_empty(), "{c:?}");
+        }
+        // *Entfernen* with a new user: nothing is copied, the old entry goes.
+        let s = store_with(&[("fenestra/u@old", PW)]);
+        save(&s, &change(Some("fenestra/u@old"), Some("fenestra/u@new"), false, true), "").unwrap();
+        assert!(s.targets().is_empty());
+    }
+
+    /// I1-M1: a failed save of the configuration leaves the Credential Manager as it was.
+    #[test]
+    fn a_failed_save_undoes_everything() {
+        let failing = || Err("Datei gesperrt".to_owned());
+        // Moved: the copy is taken back, the old entry was never removed.
+        let s = store_with(&[("fenestra/u@old", PW)]);
+        let c = change(Some("fenestra/u@old"), Some("fenestra/u@new"), false, false);
+        assert_eq!(apply(&s, &c.plan(), &Secret::default(), failing), Err("Datei gesperrt".into()));
+        assert_eq!(s.targets(), ["fenestra/u@old"]);
+        // Replaced in place: the old password comes back.
+        let s = store_with(&[("fenestra/u@a", PW)]);
+        let c = change(Some("fenestra/u@a"), Some("fenestra/u@a"), true, false);
+        assert!(apply(&s, &c.plan(), &Secret::new("neu".into()), failing).is_err());
+        assert_eq!(read(&s, "fenestra/u@a").as_deref(), Some(PW));
+        // A new profile: the written entry is removed again.
+        let s = MemoryStore::default();
+        assert!(
+            apply(&s, &change(None, Some("fenestra/u@a"), true, false).plan(), &Secret::new("neu".into()), failing)
+                .is_err()
+        );
+        assert!(s.targets().is_empty());
+    }
+
+    /// A store that refuses to delete.
+    #[derive(Debug, Default)]
+    struct NoDelete(MemoryStore);
+
+    impl CredentialStore for NoDelete {
+        fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
+            self.0.read(target)
+        }
+        fn write(&self, target: &str, username: &str, secret: &Secret) -> Result<(), CredentialError> {
+            self.0.write(target, username, secret)
+        }
+        fn delete(&self, _target: &str) -> Result<(), CredentialError> {
+            Err(CredentialError("Zugriff verweigert".into()))
+        }
+    }
+
+    #[test]
+    fn a_failed_removal_after_saving_is_a_warning() {
+        let s = NoDelete::default();
+        s.write("fenestra/u@old", "u", &Secret::new(PW.into())).unwrap();
+        let c = change(Some("fenestra/u@old"), Some("fenestra/u@new"), false, false);
+        let warning = apply(&s, &c.plan(), &Secret::default(), || Ok(())).unwrap();
+        assert!(warning.is_some_and(|w| w.contains("fenestra/u@old")));
+        assert!(s.exists("fenestra/u@new").unwrap());
+    }
+
+    #[test]
+    fn an_existing_password_at_the_new_entry_is_kept() {
+        let s = store_with(&[("fenestra/u@old", PW), ("fenestra/u@new", "other")]);
+        save(&s, &change(Some("fenestra/u@old"), Some("fenestra/u@new"), false, false), "").unwrap();
+        assert_eq!(s.targets(), ["fenestra/u@new"]);
+        assert_eq!(read(&s, "fenestra/u@new").as_deref(), Some("other"));
     }
 }

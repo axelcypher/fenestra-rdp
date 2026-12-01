@@ -30,23 +30,32 @@ Linux geprüft.
    erscheint so nie in einer Befehlszeile, die andere Prozesse lesen können.
 3. Die Zeilen entstehen in einer Funktion (`Payload`), die das Passwort erst beim Start aus der
    Anmeldeinformationsverwaltung liest; *Neu verbinden* ruft sie erneut auf. Alle Zwischenwerte
-   werden nach Gebrauch überschrieben (`zeroize`).
+   von Fenestra werden nach Gebrauch überschrieben (`zeroize`); zu den Grenzen bei
+   Passwortfeldern siehe *Passwortfelder ohne Rückgängig* unten.
 4. Die Ausgabe von FreeRDP landet (mit unkenntlich gemachten Passwörtern) in einem Protokoll von
    200 Zeilen, das Fenestra beim Fehlschlag unter *Details* zeigt.
 
 ## Wächter und Toolbar
 
 Der Wächter (`session::Watcher`) läuft alle 150 ms: Er wartet auf das Ende des Prozesses, sucht
-das Sitzungsfenster (das größte sichtbare Fenster des Prozesses, mindestens 480 × 320; vorher gilt
-die Verbindung als *verbindet*), führt die Wünsche der Toolbar aus und legt die Toolbar oben
-mittig über die Sitzung. Sie wird versteckt, wenn die Sitzung nicht im Vordergrund oder minimiert
+das Sitzungsfenster (ein sichtbares Fenster des Prozesses von mindestens 480 × 320, bevorzugt das
+größte mit dem Titel `FreeRDP:`, damit ein großer Dialog nicht gewinnt; vorher gilt die Verbindung
+als *verbindet*), führt die Wünsche der Toolbar aus und legt die Toolbar oben mittig über die
+Sitzung. Sie wird versteckt, wenn die Sitzung nicht im Vordergrund oder minimiert
 ist, und jede Sekunde wieder nach oben geholt. Trennen schickt `WM_CLOSE` (FreeRDP trennt
 sauber); nach 5 Sekunden ohne Ende wird der Prozess beendet.
 
 Die Toolbar ist ein eigenes egui-Fenster (deferred viewport), damit sie auch gezeichnet wird,
-während das Hauptfenster minimiert ist. Sie wird an ihrem eindeutigen Titel
-(`Fenestra Toolbar <n>`) gefunden und bekommt `WS_EX_NOACTIVATE`, damit ein Klick der Sitzung
-nicht die Tastatur nimmt. Vollbild und Fangen sendet sie als FreeRDPs Tastenkürzel (rechte
+während das Hauptfenster minimiert ist. Sie sucht ihr eigenes Fenster im UI-Thread an ihrem
+eindeutigen Titel (`Fenestra Toolbar <n>`), gibt ihm dort `WS_EX_NOACTIVATE`, damit ein Klick der
+Sitzung nicht die Tastatur nimmt, und meldet es dem Wächter (`Control::set_toolbar_window`).
+
+**Keine Verklemmung zwischen Wächter und UI-Thread:** Der Wächter hält den gemeinsamen Zustand
+(`Mutex<State>`) nie während eines Fensteraufrufs; er kopiert die Handles und lässt die Sperre
+vorher los. Fensteraufrufe des Wächters auf Fenster anderer Threads warten nicht auf deren
+Nachrichtenschleife (`ShowWindowAsync`, `SWP_ASYNCWINDOWPOS`, Titel über
+`InternalGetWindowText`). Sonst könnte der UI-Thread, der beim Zeichnen der Toolbar die Sperre
+braucht, und der Wächter, der auf eine Antwort des UI-Threads wartet, einander blockieren. Vollbild und Fangen sendet sie als FreeRDPs Tastenkürzel (rechte
 Umschalttaste + Enter bzw. G, Scancodes) an das Sitzungsfenster.
 
 ## Entscheidungen und Annahmen
@@ -62,3 +71,21 @@ Umschalttaste + Enter bzw. G, Scancodes) an das Sitzungsfenster.
   Toolbar und Knöpfe kurze Wörter.
 * **Profile werden nach Namen gefunden** (ohne Groß-/Kleinschreibung); `--connect <Name>` nutzt
   dasselbe.
+* **Passwort-Einträge beim Speichern** plant `credentials::PasswordChange` (neu schreiben,
+  kopieren bei geändertem Ziel, alten Eintrag entfernen, wenn ihn kein anderes Profil nutzt) und
+  führt `credentials::apply` aus: Was einen Eintrag anlegt, geschieht vor dem Schreiben der
+  Konfiguration und wird zurückgenommen, wenn das scheitert; Entfernen erst danach (scheitert es,
+  bleibt der Eintrag und Fenestra warnt). Namen in der Anmeldeinformationsverwaltung sind ohne
+  Groß-/Kleinschreibung gleich (`credentials::same_target`). *Jedes Mal fragen* und *Entfernen*
+  löschen den Eintrag, wenn kein anderes Profil ihn nutzt.
+* **Zwei Fenestra gleichzeitig**: Beim Lesen merkt sich Fenestra den Inhalt der Datei
+  (`config::Stamp`); `Config::save_checked` schreibt nur, wenn die Datei noch so aussieht, und
+  meldet sonst, dass ein anderes Fenestra sie geändert hat (nichts wird überschrieben).
+* **Keine Geheimnisse in den weiteren Argumenten**: `validate::secret` erkennt Passwörter für
+  RDP, Gateway, Proxy und Remoteunterstützung, Passwort-Hashes und Smartcard-PINs. Die
+  Prüfung lehnt sie ab, der Import lässt sie weg (der Rest des Arguments bleibt).
+* **Passwortfelder ohne Rückgängig**: egui merkt sich Eingaben für Strg+Z im Speicher des
+  Textfelds; `kit::password_field` leert diesen Verlauf nach jeder Eingabe, damit kein Passwort
+  dort liegen bleibt. Das Feld bearbeitet den `Secret` direkt; Kopien, die egui beim Zeichnen
+  anlegt (Layout-Zwischenspeicher, nur Punkte bei verdeckter Eingabe), überschreibt Fenestra
+  nicht. Das ist hingenommen.
