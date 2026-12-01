@@ -1,0 +1,62 @@
+# Releases
+
+## Branches
+
+* `main` ist der Release-Kanal: Jeder Stand von `main` ist ein Release mit Tag `vX.Y.Z`. `main`
+  bekommt Änderungen nur per Release-PR von `dev`, gemergt als Merge-Commit.
+* `dev` ist der Entwicklungszweig. Feature-, Fix- und Dependabot-PRs gehen nach `dev` und werden
+  nach Review und grüner CI per Automerge übernommen. Nichts direkt auf `main` oder `dev` pushen.
+
+## Build-Nummern
+
+Die Build-Nummer ist die Zahl der Commits (`git rev-list --count`). Ein Release, gebaut aus dem
+Merge-Commit auf `main`, zählt ab dessen zweitem Elternteil (dem Stand von `dev`), hat also die
+Nummer des Testbuilds desselben Codes. Das Fenster zeigt `0.1.0 (build 12)`; gesetzt wird die
+Nummer über die Umgebungsvariable `FENESTRA_BUILD` (`build.rs`), lokal sonst aus Git.
+
+## Testbuilds
+
+Jeder Push auf `dev` baut einen Testbuild (`.github/workflows/testbuild.yml`):
+`Fenestra-<version>.<build>-windows-x64.zip` und `Fenestra-<version>.<build>-SHA256SUMS.txt`.
+Die Version bleibt, nur die Build-Nummer wächst. Der Testbuild bleibt 14 Tage als Artefakt und
+liegt, wenn der Lauf auf helen war, im Buildordner (`vars.TESTBUILD_DIR`, Standard
+`F:\Repositories\Builds`). Veröffentlicht wird nichts.
+
+## Wann ein Release fällig ist
+
+Claude entscheidet nach dieser Regel, ohne den Auftraggeber zu fragen (wie bei Tessera).
+
+**Voraussetzungen** (alle):
+
+* CI auf `dev` ist grün, und jede Änderung seit dem letzten Release hat ihr Review mit Note.
+* Ein Testbuild des aktuellen Stands von `dev` liegt im Buildordner, und der Auftraggeber hat
+  keinen offenen Einwand.
+* Kein halbfertiges Feature auf `dev`.
+
+**Anlass** (mindestens einer):
+
+* Ein vom Auftraggeber gemeldeter Fehler ist behoben und im Testbuild bestätigt: Patch sofort.
+* Eine Sicherheitslücke ist behoben: Patch sofort.
+* Ein Feature ist auf `dev` fertig und im Testbuild bestätigt.
+* Unveröffentlichte Änderungen liegen seit mindestens 7 Tagen auf `dev`.
+
+„Bestätigt“ heißt: Der Auftraggeber hat den Testbuild ausdrücklich abgenommen, oder seit der
+Meldung des Testbuilds sind 48 Stunden ohne Einwand vergangen.
+
+### Welche Version
+
+* Patch: Fehlerbehebungen, kleine Verbesserungen ohne neue Einstellungen, Abhängigkeiten.
+* Minor: neue Funktionen, neue Einstellungen oder Konfigurationsschlüssel, geändertes Verhalten.
+* Major: nur auf Entscheidung des Auftraggebers.
+* Ein Release hebt immer die Version. Eine Version, die schon veröffentlicht wurde, wird nie
+  erneut veröffentlicht. Das erste Release ist `0.1.0`.
+
+## Ein Release machen
+
+1. Auf einem Branch von `dev`: `version` in `Cargo.toml` setzen, `cargo check` (aktualisiert
+   `Cargo.lock`), in `CHANGELOG.md` den Abschnitt `## [Unreleased]` zu `## [X.Y.Z] – JJJJ-MM-TT`
+   machen und darüber einen leeren `## [Unreleased]` anlegen. PR nach `dev`, Review, Merge.
+2. PR `dev` → `main`. Die CI prüft im Job *Release check*, dass die Version gültig, größer als
+   das letzte Tag und noch nicht vergeben ist und dass `CHANGELOG.md` ihren Abschnitt hat.
+3. Nach grüner CI als Merge-Commit mergen. Der Workflow `release.yml` baut das Zip, setzt das
+   Tag `vX.Y.Z` und veröffentlicht das GitHub-Release mit dem Abschnitt aus `CHANGELOG.md`.

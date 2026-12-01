@@ -1,0 +1,97 @@
+name: Package
+
+# Builds the Windows zip of Fenestra (fenestra.exe, README.md, LICENSE) and its SHA-256 checksum.
+# No tests: CI tests the same commit.
+# Called by testbuild.yml and release.yml:
+#
+# * channel `test`: file names with the build number (Fenestra-0.1.0.12-windows-x64.zip), an
+#   artifact kept for 14 days and, on helen, a copy in the build folder (vars.TESTBUILD_DIR,
+#   default F:\Repositories\Builds). The window shows "0.1.0 (build 12)".
+# * channel `release`: file names with the version only (Fenestra-0.1.0-windows-x64.zip,
+#   SHA256SUMS.txt).
+#
+# Version, build number and file names: .github/scripts/release.sh info (docs/releasing.md).
+# Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: test or release
+        required: true
+        type: string
+      ref:
+        description: The commit to build (default the one of the run)
+        required: false
+        type: string
+        default: ""
+    outputs:
+      name:
+        description: The name of the artifact
+        value: ${{ jobs.package.outputs.name }}
+
+permissions:
+  contents: read
+
+env:
+  RUST_TOOLCHAIN: "1.97.0"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  package:
+    name: Package (${{ inputs.channel }})
+    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
+    timeout-minutes: 45
+    outputs:
+      name: ${{ steps.info.outputs.name }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          # The whole history: the build number counts the commits.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1 (master, 2026-10)
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: Determine the version and the build number
+        id: info
+        shell: bash
+        # Also sets FENESTRA_BUILD for the build (build.rs).
+        run: ./.github/scripts/release.sh info "${{ inputs.channel }}"
+      - name: Build
+        run: cargo build --release --locked
+      - name: Pack
+        shell: pwsh
+        env:
+          NAME: ${{ steps.info.outputs.name }}
+          SUMS: ${{ steps.info.outputs.sums }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:RUNNER_TEMP $env:NAME
+          New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
+          Copy-Item target/release/fenestra.exe, README.md, LICENSE -Destination $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/$env:NAME.zip" -Force
+          $hash = (Get-FileHash "dist/$env:NAME.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $env:NAME.zip" | Set-Content -Encoding ascii "dist/$env:SUMS"
+          Get-ChildItem dist | ForEach-Object { "$($_.Name) $($_.Length)" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.info.outputs.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: ${{ inputs.channel == 'test' && 14 || 0 }}
+      - name: Copy to the build folder
+        # Only on a self-hosted runner (helen), whatever vars.CI_RUNNER says by now.
+        if: inputs.channel == 'test' && runner.environment == 'self-hosted'
+        shell: pwsh
+        env:
+          TESTBUILD_DIR: ${{ vars.TESTBUILD_DIR || 'F:\Repositories\Builds' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path -LiteralPath $env:TESTBUILD_DIR -PathType Container)) {
+            Write-Output "::notice::Build folder $env:TESTBUILD_DIR does not exist; the test build is only kept as an artifact."
+            exit 0
+          }
+          Get-ChildItem dist -File | Copy-Item -Destination $env:TESTBUILD_DIR -Force -PassThru | ForEach-Object { $_.FullName }
