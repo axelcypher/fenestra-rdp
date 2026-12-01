@@ -437,6 +437,21 @@ mod tests {
         assert!(s.targets().is_empty());
     }
 
+    /// I2-N3: a typed password wins over *Entfernen*; a new profile has nothing to remove.
+    #[test]
+    fn a_typed_password_wins_and_a_new_profile_removes_nothing() {
+        let c = PasswordChange {
+            old: Some("fenestra/u@a".into()),
+            old_shared: false,
+            new: Some(("fenestra/u@a".into(), "u".into())),
+            typed: true,
+            forget: true,
+        };
+        assert_eq!(c.plan(), [Step::Write { target: "fenestra/u@a".into(), username: "u".into() }]);
+        let c = PasswordChange { old: None, typed: false, ..c };
+        assert!(c.plan().is_empty());
+    }
+
     /// I1-M1: a failed save of the configuration leaves the Credential Manager as it was.
     #[test]
     fn a_failed_save_undoes_everything() {

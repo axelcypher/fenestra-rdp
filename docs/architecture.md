@@ -81,11 +81,14 @@ Umschalttaste + Enter bzw. G, Scancodes) an das Sitzungsfenster.
 * **Zwei Fenestra gleichzeitig**: Beim Lesen merkt sich Fenestra den Inhalt der Datei
   (`config::Stamp`); `Config::save_checked` schreibt nur, wenn die Datei noch so aussieht, und
   meldet sonst, dass ein anderes Fenestra sie geändert hat (nichts wird überschrieben).
-* **Keine Geheimnisse in den weiteren Argumenten**: `validate::secret` erkennt Passwörter für
-  RDP, Gateway, Proxy und Remoteunterstützung, Passwort-Hashes und Smartcard-PINs. Die
-  Prüfung lehnt sie ab, der Import lässt sie weg (der Rest des Arguments bleibt).
+* **Keine Geheimnisse in den weiteren Argumenten**: `validate::secret` erkennt nach den Namen
+  und Aliassen von FreeRDP 3 Passwörter und Tokens für RDP und Gateway, Proxy- und
+  Remoteunterstützungs-Passwörter, Passwort-Hashes, Sitzungs-Cookies und Smartcard-PINs. Die
+  Prüfung lehnt solche Argumente ab, der Import lässt sie ganz weg: FreeRDP erlaubt Kommas in
+  Werten (in Anführungszeichen oder mit `\`), nur den geheimen Teil herauszuschneiden könnte
+  ein Stück davon übrig lassen.
 * **Passwortfelder ohne Rückgängig**: egui merkt sich Eingaben für Strg+Z im Speicher des
   Textfelds; `kit::password_field` leert diesen Verlauf nach jeder Eingabe, damit kein Passwort
-  dort liegen bleibt. Das Feld bearbeitet den `Secret` direkt; Kopien, die egui beim Zeichnen
+  dort liegen bleibt. Alle Passwortfelder (Einstellungen und Passwortdialog) nutzen es. Das Feld bearbeitet den `Secret` direkt; Kopien, die egui beim Zeichnen
   anlegt (Layout-Zwischenspeicher, nur Punkte bei verdeckter Eingabe), überschreibt Fenestra
   nicht. Das ist hingenommen.

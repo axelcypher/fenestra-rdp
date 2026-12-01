@@ -265,12 +265,13 @@ impl Editor {
                 let same_place = credentials::same_target(&credentials::target(&self.original), &target);
                 let not_yet =
                     || (Tone::Warning, "Noch nicht gespeichert. Fenestra fragt beim Verbinden einmal.".to_owned());
+                // In the order of `PasswordChange::plan`: a typed password wins over *Entfernen*.
                 let status = match (&self.stored, &self.shared_with) {
-                    (_, Some(other)) if self.forget_password => (Tone::Info, kept_for(other)),
-                    _ if self.forget_password => (Tone::Warning, "Wird beim Speichern entfernt.".to_owned()),
                     _ if !self.password.is_empty() => {
                         (Tone::Info, format!("Das neue Passwort wird beim Speichern als {target} abgelegt."))
                     }
+                    (_, Some(other)) if self.forget_password => (Tone::Info, kept_for(other)),
+                    _ if self.forget_password => (Tone::Warning, "Wird beim Speichern entfernt.".to_owned()),
                     (Err(e), _) => (Tone::Error, e.clone()),
                     (Ok(true), _) if same_place => {
                         (Tone::Ok, format!("In der Anmeldeinformationsverwaltung als {target}"))
@@ -291,11 +292,17 @@ impl Editor {
                 });
                 kit::row(ui, "Neues Passwort", Some("Leer lassen, um das gespeicherte zu behalten."), None, |ui| {
                     kit::password_field(ui, &mut self.password, 220.0);
-                    if matches!(self.stored, Ok(true))
-                        && !self.forget_password
-                        && kit::danger(ui, "Entfernen").clicked()
-                    {
-                        self.forget_password = true;
+                    if !self.password.is_empty() {
+                        self.forget_password = false;
+                    }
+                    // Only an existing profile has an entry of its own to remove (the plan
+                    // removes nothing for a new one).
+                    if can_move && matches!(self.stored, Ok(true)) && self.password.is_empty() {
+                        if !self.forget_password && kit::danger(ui, "Entfernen").clicked() {
+                            self.forget_password = true;
+                        } else if self.forget_password && kit::button(ui, "Behalten").clicked() {
+                            self.forget_password = false;
+                        }
                     }
                 });
             } else {

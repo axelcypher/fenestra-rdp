@@ -471,6 +471,28 @@ mod tests {
         script
     }
 
+    /// I1-N5: a line in the ANSI code page does not end the log.
+    #[test]
+    fn a_line_that_is_not_utf8_does_not_end_the_log() {
+        let state = State {
+            phase: Phase::Starting,
+            window: None,
+            pid: None,
+            log: VecDeque::new(),
+            pinned: false,
+            toolbar: None,
+            toolbar_shown: false,
+            starts: 0,
+            requests: Vec::new(),
+        };
+        let control = Control { state: Arc::new(Mutex::new(state)), notify: Arc::new(|_| {}) };
+        read_log(&b"Fehler \xe4\ndanach /p:geheim\n"[..], &control);
+        let log: Vec<String> = control.state().log.iter().cloned().collect();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(log[0].starts_with("Fehler "));
+        assert!(log[1].starts_with("danach") && !log[1].contains("geheim"), "{log:?}");
+    }
+
     fn wait_end(control: &Control) -> Ending {
         let started = Instant::now();
         loop {

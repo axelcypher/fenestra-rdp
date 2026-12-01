@@ -410,7 +410,10 @@ impl App {
         match Session::start(id, profile.name.clone(), profile.toolbar, program, payload, notify) {
             Ok(session) => {
                 self.sessions.push(session);
-                self.notice = None;
+                // An old error goes; a warning from saving (an entry left behind) stays.
+                if self.notice.as_ref().is_some_and(|n| n.tone != Tone::Warning) {
+                    self.notice = None;
+                }
                 if self.config.minimize_on_connect {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
                     self.minimized_by_us.store(true, Ordering::SeqCst);
@@ -916,7 +919,7 @@ impl App {
             );
             kit::weak(ui, &prompt.summary);
             ui.add_space(8.0);
-            let field = ui.add(kit::field(prompt.secret.text_mut()).password(true).desired_width(f32::INFINITY));
+            let field = kit::password_field(ui, &mut prompt.secret, f32::INFINITY);
             if ui.memory(|m| m.focused().is_none()) {
                 field.request_focus();
             }

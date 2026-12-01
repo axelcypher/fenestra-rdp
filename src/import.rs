@@ -117,10 +117,11 @@ pub fn import(line: &str) -> Imported {
             p.domain = v.to_owned();
         } else if value(arg, "p").is_some() || value(arg, "password").is_some() {
             notes.push("Das Passwort aus der Befehlszeile wurde nicht übernommen. Fenestra speichert es in der Anmeldeinformationsverwaltung.".to_owned());
-        } else if let Some((kept, why)) = validate::secret(arg) {
-            // Any other secret (gateway, proxy, ...) is left out; the rest of the argument stays.
-            notes.push(format!("Nicht übernommen: {why}"));
-            p.extra_args.extend(kept);
+        } else if let Some(why) = validate::secret(arg) {
+            // Any other secret (gateway, proxy, ...): the whole argument is left out, and the
+            // note names only the argument, not its value.
+            let name = arg.split(':').next().unwrap_or(arg);
+            notes.push(format!("{name} wurde nicht übernommen: {why}"));
         } else if let Some(v) = value(arg, "port") {
             p.port = v.parse().ok();
         } else if is_switch(arg, "f") {
@@ -247,16 +248,23 @@ mod tests {
     }
 
     #[test]
-    fn other_secrets_are_left_out_and_the_rest_kept() {
-        let line =
-            "freerdp-sdl3.exe /v:pc.example.internal /u:u /gp:geheim /gateway:g:gw.example.internal,u:u,p:geheim2";
-        let Imported { profile, notes } = import(line);
-        assert_eq!(profile.extra_args, ["/gateway:g:gw.example.internal,u:u"]);
-        assert!(notes.iter().all(|n| !n.contains("geheim")), "{notes:?}");
-        let mut config = crate::config::Config::default();
-        config.profiles.push(Profile { name: "A".into(), ..profile });
-        assert!(!config.to_toml().is_ok_and(|t| t.contains("geheim")));
-        assert!(crate::validate::problems_in(&config, 0).is_empty());
+    fn other_secrets_are_left_out_whole() {
+        let lines = [
+            "freerdp-sdl3.exe /v:pc.example.internal /u:u /gp:geheim /gateway:g:gw.example.internal,u:u,p:geheim2",
+            "freerdp-sdl3.exe /v:pc.example.internal /u:u /gw:g:gw.example.internal,p:'ge,heim'",
+            "freerdp-sdl3.exe /v:pc.example.internal /u:u /gateway:g:gw.example.internal,p:ge\\,heim",
+            "freerdp-sdl3.exe /v:pc.example.internal /u:u /gateway:g:gw.example.internal,p:\"ge,heim\"",
+        ];
+        for line in lines {
+            let Imported { profile, notes } = import(line);
+            assert!(profile.extra_args.is_empty(), "{line}: {:?}", profile.extra_args);
+            assert!(notes.iter().all(|n| !n.contains("heim")), "{notes:?}");
+            assert!(notes.iter().any(|n| n.contains("Gateway")), "{notes:?}");
+            let mut config = crate::config::Config::default();
+            config.profiles.push(Profile { name: "A".into(), ..profile });
+            assert!(!config.to_toml().is_ok_and(|t| t.contains("heim")));
+            assert!(crate::validate::problems_in(&config, 0).is_empty());
+        }
     }
 
     #[test]

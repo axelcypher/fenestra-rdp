@@ -38,69 +38,45 @@ const RDP_PASSWORD: &str = "Das Passwort gehört in die Anmeldeinformationsverwa
 const GATEWAY_PASSWORD: &str =
     "Ein Gateway-Passwort gehört nicht in die Argumente; FreeRDP fragt beim Verbinden danach.";
 
-/// A FreeRDP argument taken apart: `/name:value` into `/`, `name` and `value`.
-struct Parts<'a> {
-    sign: &'a str,
-    name: &'a str,
-    value: Option<&'a str>,
-}
-
-impl<'a> Parts<'a> {
-    fn of(arg: &'a str) -> Self {
-        let arg = arg.trim();
-        let rest = arg.trim_start_matches(['/', '+', '-']);
-        let sign = &arg[..arg.len() - rest.len()];
-        match rest.split_once(':') {
-            Some((name, value)) => Self { sign, name, value: Some(value) },
-            None => Self { sign, name: rest, value: None },
-        }
-    }
-
-    /// The argument with another value.
-    fn with(&self, value: &str) -> String {
-        format!("{}{}:{value}", self.sign, self.name)
+/// Name of a FreeRDP argument (`/name:value`, also with `+` or `-`) and its value.
+fn name_value(arg: &str) -> (&str, Option<&str>) {
+    let rest = arg.trim().trim_start_matches(['/', '+', '-']);
+    match rest.split_once(':') {
+        Some((name, value)) => (name, Some(value)),
+        None => (rest, None),
     }
 }
 
-/// A secret in a FreeRDP argument, which must never reach the configuration: the RDP password
-/// (`/p:`, `/password:`), the gateway password (`/gp:`, `p:`, `password:` or `access-token:` in
-/// `/gateway:` or `/g:`), a password hash (`/pth:`), the password of a proxy
-/// (`user:password@` in `/proxy:`), of a remote assistance (`/assistance:`) and a smart card
-/// PIN (`pin:` in `/smartcard-logon:`).
+/// Why `arg` holds a secret that must never reach the configuration, or `None`: the RDP
+/// password (`/p:`, `/password:`), the gateway password or token (`/gp:`, `/gat:`, or `p:`,
+/// `password:`, `access-token:`, `bearer:` in `/gateway:`, `/gw:` or `/g:`), a password hash
+/// (`/pth:`, `/pass-the-hash:`), a reconnect cookie, the password of a proxy (`user:password@`
+/// in `/proxy:`) or of a remote assistance (`/assistance:`), and a smart card PIN (`pin:` in
+/// `/smartcard-logon:`). Names as in FreeRDP 3 (`client/common/cmdline.h`), aliases included.
 ///
-/// `None` when `arg` holds none. Otherwise what of `arg` is left without the secret (`None`
-/// when the argument is only the secret) and why. Neither ever holds the secret.
-pub fn secret(arg: &str) -> Option<(Option<String>, &'static str)> {
-    let parts = Parts::of(arg);
-    // `name:part,part` without the parts that start with one of `keys`.
-    let without = |keys: &[&str], why: &'static str| {
-        let all: Vec<&str> = parts.value?.split(',').collect();
-        let kept: Vec<&str> =
-            all.iter().copied().filter(|p| !keys.iter().any(|k| p.trim().to_lowercase().starts_with(k))).collect();
-        (kept.len() < all.len()).then(|| ((!kept.is_empty()).then(|| parts.with(&kept.join(","))), why))
+/// The whole argument counts: FreeRDP allows quoted or escaped commas inside a value, so
+/// cutting out only the secret part could leave a piece of it behind.
+pub fn secret(arg: &str) -> Option<&'static str> {
+    let (name, value) = name_value(arg);
+    let has_part = |keys: &[&str]| {
+        value.is_some_and(|v| v.split(',').any(|part| keys.iter().any(|k| part.trim().to_lowercase().starts_with(k))))
     };
-    match parts.name.to_lowercase().as_str() {
-        "p" | "password" => Some((None, RDP_PASSWORD)),
-        "gp" => Some((None, GATEWAY_PASSWORD)),
-        "pth" => Some((None, "Ein Passwort-Hash gehört nicht in die Argumente.")),
-        "assistance" if parts.value.is_some_and(|v| !v.is_empty()) => {
-            Some((None, "Das Passwort der Remoteunterstützung gehört nicht in die Argumente."))
+    match name.to_lowercase().as_str() {
+        "p" | "password" => Some(RDP_PASSWORD),
+        "gp" | "gat" => Some(GATEWAY_PASSWORD),
+        "gateway" | "gw" | "g" if has_part(&["p:", "password:", "access-token:", "bearer:"]) => Some(GATEWAY_PASSWORD),
+        "pth" | "pass-the-hash" => Some("Ein Passwort-Hash gehört nicht in die Argumente."),
+        "reconnect-cookie" => Some("Ein Sitzungs-Cookie gehört nicht in die Argumente."),
+        "assistance" if value.is_some_and(|v| !v.is_empty()) => {
+            Some("Das Passwort der Remoteunterstützung gehört nicht in die Argumente.")
         }
-        "gateway" | "g" => without(&["p:", "password:", "access-token:"], GATEWAY_PASSWORD),
-        "smartcard-logon" => without(
-            &["pin:"],
-            "Die PIN der Smartcard gehört nicht in die Argumente; FreeRDP fragt beim Verbinden danach.",
-        ),
+        "smartcard-logon" if has_part(&["pin:"]) => {
+            Some("Die PIN der Smartcard gehört nicht in die Argumente; FreeRDP fragt beim Verbinden danach.")
+        }
         "proxy" => {
-            let value = parts.value?;
-            let (scheme, rest) = value.split_once("://").map_or(("", value), |(s, r)| (s, r));
-            let (user_info, host) = rest.rsplit_once('@')?;
-            let (user, _) = user_info.split_once(':')?;
-            let scheme = if scheme.is_empty() { String::new() } else { format!("{scheme}://") };
-            Some((
-                Some(parts.with(&format!("{scheme}{user}@{host}"))),
-                "Ein Proxy-Passwort gehört nicht in die Argumente.",
-            ))
+            let rest = value?.split_once("://").map_or(value?, |(_, r)| r);
+            let (user_info, _host) = rest.rsplit_once('@')?;
+            user_info.contains(':').then_some("Ein Proxy-Passwort gehört nicht in die Argumente.")
         }
         _ => None,
     }
@@ -185,8 +161,8 @@ pub fn problems(profile: &Profile, others: &[Profile]) -> Vec<Problem> {
             ));
             continue;
         }
-        let name = Parts::of(a).name;
-        if let Some((_, why)) = secret(a) {
+        let (name, _) = name_value(a);
+        if let Some(why) = secret(a) {
             // Only the name: the value is the secret.
             out.push(Problem::new(Field::ExtraArgs, format!("/{name}: {why}")));
         } else if let Some((_, why)) = RESERVED.iter().find(|(reserved, _)| name.eq_ignore_ascii_case(reserved)) {
@@ -296,25 +272,30 @@ mod tests {
 
     #[test]
     fn no_secret_reaches_the_configuration_or_a_message() {
-        let cases = [
-            ("/p:geheim", None),
-            ("/gp:geheim", None),
-            ("/pth:geheim", None),
-            ("/assistance:geheim", None),
-            ("/gateway:g:gw.example.internal,u:u,p:geheim", Some("/gateway:g:gw.example.internal,u:u")),
-            ("/g:p:geheim", None),
-            ("/gateway:g:gw,access-token:geheim,type:http", Some("/gateway:g:gw,type:http")),
-            ("/smartcard-logon:cert:c,pin:geheim", Some("/smartcard-logon:cert:c")),
-            ("/proxy:http://u:geheim@proxy.example.internal:8080", Some("/proxy:http://u@proxy.example.internal:8080")),
+        let secrets = [
+            "/p:geheim",
+            "/gp:geheim",
+            "/gat:geheim",
+            "/pth:geheim",
+            "/pass-the-hash:geheim",
+            "/reconnect-cookie:geheim",
+            "/assistance:geheim",
+            "/gateway:g:gw.example.internal,u:u,p:geheim",
+            "/gw:g:gw.example.internal,u:u,p:geheim",
+            "/g:p:geheim",
+            "/gateway:g:gw,access-token:geheim,type:http",
+            "/gateway:g:gw.example.internal,bearer:geheim",
+            "/gateway:g:gw.example.internal,p:'ge,heim'",
+            "/smartcard-logon:cert:c,pin:geheim",
+            "/proxy:http://u:geheim@proxy.example.internal:8080",
         ];
-        for (arg, kept) in cases {
-            let (left, why) = secret(arg).unwrap_or_else(|| panic!("{arg} holds a secret"));
-            assert_eq!(left.as_deref(), kept, "{arg}");
+        for arg in secrets {
+            let why = secret(arg).unwrap_or_else(|| panic!("{arg} holds a secret"));
             assert!(!why.contains("geheim"));
             let p = Profile { extra_args: vec![arg.into()], ..ok_profile() };
             let found = problems(&p, &[]);
             assert_eq!(found.len(), 1, "{arg}: {found:?}");
-            assert!(!found[0].message.contains("geheim"), "{}", found[0].message);
+            assert!(!found[0].message.contains("geheim") && !found[0].message.contains("heim"), "{}", found[0].message);
         }
         for arg in ["/password-is-pin", "/gateway:g:gw,u:u", "/proxy:http://proxy.example.internal:8080", "/assistance"]
         {

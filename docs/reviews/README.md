@@ -25,10 +25,14 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 | Thema | Versuch | Note | Ergebnis | Bericht |
 |-------|---------|------|----------|---------|
 | Erstfassung (PR #1) | 1 | 7.8 | nicht bestanden | [initial-attempt-1.md](initial-attempt-1.md) |
+| Erstfassung (PR #1) | 2 | 8.6 | bestanden | [initial-attempt-2.md](initial-attempt-2.md) |
 
 ## Offene Punkte
 
-Erstfassung (PR #1), nach Versuch 1: alle Befunde (I1-H1, I1-M1, I1-M2, I1-N1 bis I1-N9) sind
-behoben und warten auf die erneute Prüfung. Die Tests des Reviewers stecken jetzt in den
-regulären Tests (`credentials`: nur die Schreibweise geändert; `import`/`validate`:
-Gateway-Passwort).
+Erstfassung (PR #1): bestanden mit 8.6 in Versuch 2. Die dort genannten niedrigen Befunde sind
+danach mitgenommen worden: I2-N1 (Aliasse `/gw:`, `/pass-the-hash:`, `bearer:`, dazu `/gat:`
+und `/reconnect-cookie:`), I2-N2 (der Import lässt ein Argument mit Geheimnis ganz weg), I2-N3
+(Statustext folgt dem Plan, *Entfernen* nur bei bestehenden Profilen, *Behalten* nimmt es
+zurück), I2-N4 (Warnung nach dem Speichern bleibt beim Verbinden stehen) und der Rest von I1-N9
+(Passwortdialog ohne Rückgängig-Verlauf). Die Tests beider Reviews stecken in den regulären
+Tests. Keine Punkte offen.
