@@ -1,0 +1,573 @@
+//! A running connection: the FreeRDP process, its window and the toolbar over it.
+//!
+//! [`Session::start`] starts `freerdp-sdl3.exe /args-from:stdin`, writes the arguments (with the
+//! password) to its standard input and closes it. A watcher thread then looks at the process
+//! every [`TICK`]: whether it still runs, where its window is, whether the toolbar is to be
+//! shown and where. It does the window work itself (Windows calls work from any thread), so
+//! the toolbar follows the session even while Fenestra's main window is minimized and not drawn.
+//!
+//! The user interface reads the [`State`] and asks for actions through a [`Control`], which the
+//! toolbar holds as well.
+
+use std::collections::VecDeque;
+use std::io::{BufRead as _, BufReader, Read, Write as _};
+use std::path::PathBuf;
+use std::process::{Child, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use zeroize::Zeroizing;
+
+use crate::args::{ARGS_FROM_STDIN, redact};
+use crate::config::ToolbarMode;
+use crate::platform::{self, Candidate, Hwnd, Shortcut};
+
+/// How often the watcher looks at the process and its window.
+pub const TICK: Duration = Duration::from_millis(150);
+
+/// How long FreeRDP may take to end after it was asked to close, before it is stopped.
+pub const CLOSE_GRACE: Duration = Duration::from_secs(5);
+
+/// How many lines of FreeRDP's output are kept for the error details.
+const LOG_LINES: usize = 200;
+
+/// How often the toolbar is put back on top while it is shown (another topmost window, such as
+/// the full-screen session itself, may have moved above it).
+const RAISE_EVERY: Duration = Duration::from_secs(1);
+
+/// Produces the text FreeRDP reads from stdin: called for every start, so that a reconnection
+/// reads the password from the Credential Manager again instead of keeping it in memory.
+pub type Payload = Box<dyn Fn() -> Result<Zeroizing<String>, String> + Send>;
+
+/// Called by the watcher when something changed that the user interface shows.
+pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
+
+/// What the watcher reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event {
+    /// The state changed (connected, window moved, …).
+    Changed,
+    /// The connection ended.
+    Ended,
+}
+
+/// Where a connection is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    /// FreeRDP runs, but no session window is open yet (connecting, asking for a password).
+    Starting,
+    /// The session window is open.
+    Connected { since: Instant },
+    /// FreeRDP has ended.
+    Ended(Ending),
+}
+
+/// How a connection ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ending {
+    /// FreeRDP's exit code; `None` when it could not be started or its end not be read.
+    pub code: Option<i32>,
+    /// Whether the user ended it (toolbar, main window).
+    pub by_user: bool,
+    /// Why FreeRDP could not be started or watched.
+    pub error: Option<String>,
+}
+
+/// What the user interface and the toolbar ask the watcher to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Request {
+    Disconnect,
+    Reconnect,
+}
+
+/// The state of a session, shared by the watcher, the main window and the toolbar.
+#[derive(Debug)]
+pub struct State {
+    pub phase: Phase,
+    /// The session window, when there is one.
+    pub window: Option<Candidate>,
+    /// The process id of the running FreeRDP.
+    pub pid: Option<u32>,
+    /// The last lines FreeRDP printed (passwords hidden).
+    pub log: VecDeque<String>,
+    /// Whether the toolbar stays open (the user pinned it).
+    pub pinned: bool,
+    /// The toolbar's window and whether the watcher shows it.
+    pub toolbar: Option<Hwnd>,
+    pub toolbar_shown: bool,
+    /// How many times FreeRDP was started (1 + reconnections).
+    pub starts: u32,
+    requests: Vec<Request>,
+}
+
+impl State {
+    fn push_log(&mut self, line: &str) {
+        if self.log.len() == LOG_LINES {
+            self.log.pop_front();
+        }
+        self.log.push_back(redact(line.trim_end()));
+    }
+}
+
+/// The handle to a session's state and actions; cheap to clone (the toolbar holds one).
+#[derive(Clone)]
+pub struct Control {
+    state: Arc<Mutex<State>>,
+    notify: Notify,
+}
+
+impl std::fmt::Debug for Control {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Control").finish_non_exhaustive()
+    }
+}
+
+impl Control {
+    /// The state (locked while the guard lives; keep it short).
+    pub fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn request(&self, request: Request) {
+        self.state().requests.push(request);
+    }
+
+    /// Ends the connection: asks the session window to close (FreeRDP disconnects cleanly) and
+    /// stops FreeRDP after [`CLOSE_GRACE`] when it is still running.
+    pub fn disconnect(&self) {
+        self.request(Request::Disconnect);
+    }
+
+    /// Ends the connection and starts it again with the same arguments (the password read anew).
+    pub fn reconnect(&self) {
+        self.request(Request::Reconnect);
+    }
+
+    /// Minimizes every window of the session.
+    pub fn minimize(&self) {
+        let Some(pid) = self.state().pid else { return };
+        for h in platform::session_windows(pid) {
+            platform::minimize(h);
+        }
+    }
+
+    /// Switches between full screen and window (FreeRDP's shortcut).
+    pub fn toggle_fullscreen(&self) {
+        self.shortcut(Shortcut::Fullscreen);
+    }
+
+    /// Switches the grab of keyboard and mouse (FreeRDP's shortcut).
+    pub fn toggle_grab(&self) {
+        self.shortcut(Shortcut::Grab);
+    }
+
+    fn shortcut(&self, shortcut: Shortcut) {
+        let window = self.state().window;
+        if let Some(w) = window.filter(|w| !w.minimized) {
+            platform::send_shortcut(w.hwnd, shortcut);
+        }
+    }
+
+    /// Pins the toolbar open or lets it hide again.
+    pub fn set_pinned(&self, pinned: bool) {
+        self.state().pinned = pinned;
+        (self.notify)(Event::Changed);
+    }
+}
+
+/// A connection started by Fenestra.
+#[derive(Debug)]
+pub struct Session {
+    /// A number unique in this run of Fenestra (for the toolbar's window).
+    pub id: u64,
+    /// The name of the profile.
+    pub profile: String,
+    /// The toolbar of this session.
+    pub toolbar: ToolbarMode,
+    control: Control,
+}
+
+impl Session {
+    /// Starts FreeRDP (`program /args-from:stdin`) with what `payload` produces, and the watcher.
+    /// An error when the process cannot be started.
+    pub fn start(
+        id: u64,
+        profile: String,
+        toolbar: ToolbarMode,
+        program: PathBuf,
+        payload: Payload,
+        notify: Notify,
+    ) -> Result<Self, String> {
+        let state = Arc::new(Mutex::new(State {
+            phase: Phase::Starting,
+            window: None,
+            pid: None,
+            log: VecDeque::new(),
+            pinned: toolbar == ToolbarMode::Pinned,
+            toolbar: None,
+            toolbar_shown: false,
+            starts: 0,
+            requests: Vec::new(),
+        }));
+        let control = Control { state, notify };
+        let child = launch(&program, &payload, &control)?;
+        let watcher = Watcher {
+            control: control.clone(),
+            program,
+            payload,
+            toolbar_title: toolbar_title(id),
+            toolbar_enabled: toolbar != ToolbarMode::Off,
+        };
+        std::thread::Builder::new()
+            .name(format!("fenestra-session-{id}"))
+            .spawn(move || watcher.run(child))
+            .map_err(|e| format!("Die Überwachung der Verbindung lässt sich nicht starten: {e}"))?;
+        Ok(Self { id, profile, toolbar, control })
+    }
+
+    /// The handle to state and actions.
+    pub fn control(&self) -> &Control {
+        &self.control
+    }
+
+    /// The title of this session's toolbar window (how the watcher finds it).
+    pub fn toolbar_title(&self) -> String {
+        toolbar_title(self.id)
+    }
+}
+
+/// The title of the toolbar window of session `id`.
+pub fn toolbar_title(id: u64) -> String {
+    format!("Fenestra Toolbar {id}")
+}
+
+/// Starts FreeRDP and hands it the arguments; its output goes to the log of `control`.
+fn launch(program: &std::path::Path, payload: &Payload, control: &Control) -> Result<Child, String> {
+    let text = payload()?;
+    let mut child = crate::freerdp::command(program)
+        .arg(ARGS_FROM_STDIN)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{} lässt sich nicht starten: {e}", program.display()))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // Closing stdin ends the arguments (FreeRDP reads to the end of the input).
+        if let Err(e) = stdin.write_all(text.as_bytes()).and_then(|()| stdin.flush()) {
+            control.state().push_log(&format!("Die Argumente ließen sich nicht übergeben: {e}"));
+        }
+    }
+    drop(text);
+    for stream in [
+        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let log = control.clone();
+        let _ = std::thread::Builder::new().name("fenestra-log".into()).spawn(move || {
+            for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                log.state().push_log(&line);
+            }
+        });
+    }
+    let mut state = control.state();
+    state.pid = Some(child.id());
+    state.starts += 1;
+    state.phase = Phase::Starting;
+    state.window = None;
+    Ok(child)
+}
+
+/// The watcher thread of one session.
+struct Watcher {
+    control: Control,
+    program: PathBuf,
+    payload: Payload,
+    toolbar_title: String,
+    toolbar_enabled: bool,
+}
+
+/// What the watcher remembers between ticks.
+#[derive(Default)]
+struct Tick {
+    close_asked: Option<Instant>,
+    by_user: bool,
+    reconnect: bool,
+    placed: Option<(i32, i32)>,
+    raised: Option<Instant>,
+    prepared: Option<Hwnd>,
+}
+
+impl Watcher {
+    fn run(self, mut child: Child) {
+        let mut t = Tick::default();
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if t.reconnect {
+                        t = Tick::default();
+                        self.hide_toolbar();
+                        match launch(&self.program, &self.payload, &self.control) {
+                            Ok(next) => {
+                                child = next;
+                                (self.control.notify)(Event::Changed);
+                                continue;
+                            }
+                            Err(e) => return self.end(None, false, Some(e)),
+                        }
+                    }
+                    return self.end(status.code(), t.by_user, None);
+                }
+                Ok(None) => {}
+                Err(e) => return self.end(None, t.by_user, Some(e.to_string())),
+            }
+            self.handle_requests(&mut child, &mut t);
+            if let Some(asked) = t.close_asked
+                && asked.elapsed() > CLOSE_GRACE
+            {
+                let _ = child.kill();
+            }
+            self.watch_window(&mut t);
+            std::thread::sleep(TICK);
+        }
+    }
+
+    fn handle_requests(&self, child: &mut Child, t: &mut Tick) {
+        let (requests, window, pid) = {
+            let mut s = self.control.state();
+            (std::mem::take(&mut s.requests), s.window, s.pid)
+        };
+        for request in requests {
+            t.by_user = true;
+            t.reconnect = request == Request::Reconnect;
+            if t.close_asked.is_some() {
+                continue;
+            }
+            t.close_asked = Some(Instant::now());
+            match (window, pid) {
+                (Some(_), Some(pid)) => {
+                    for h in platform::session_windows(pid) {
+                        platform::close(h);
+                    }
+                }
+                // Still connecting: nothing to close, so FreeRDP is stopped.
+                _ => {
+                    let _ = child.kill();
+                }
+            }
+        }
+    }
+
+    fn watch_window(&self, t: &mut Tick) {
+        let Some(pid) = self.control.state().pid else { return };
+        let window = platform::pick_session_window(&platform::session_candidates(pid));
+        let changed = {
+            let mut s = self.control.state();
+            let mut changed = s.window.map(|w| (w.client, w.minimized)) != window.map(|w| (w.client, w.minimized));
+            s.window = window;
+            if window.is_some() && s.phase == Phase::Starting {
+                s.phase = Phase::Connected { since: Instant::now() };
+                changed = true;
+            }
+            changed
+        };
+        if changed {
+            (self.control.notify)(Event::Changed);
+        }
+        if self.toolbar_enabled {
+            self.place_toolbar(pid, window, t);
+        }
+    }
+
+    /// Shows the toolbar centered at the top of the session while the session is in the
+    /// foreground and not minimized; hides it otherwise (it must not float over other programs).
+    fn place_toolbar(&self, pid: u32, window: Option<Candidate>, t: &mut Tick) {
+        let toolbar = {
+            let mut s = self.control.state();
+            if s.toolbar.is_none_or(|h| !platform::is_window(h)) {
+                s.toolbar = platform::own_window(&self.toolbar_title);
+            }
+            s.toolbar
+        };
+        let Some(tb) = toolbar else { return };
+        if t.prepared != Some(tb) {
+            platform::prepare_toolbar(tb);
+            t.prepared = Some(tb);
+        }
+        let foreground = platform::foreground_pid();
+        let show = window.filter(|w| !w.minimized && t.close_asked.is_none()).filter(|_| foreground == Some(pid));
+        match show {
+            Some(w) => {
+                let size = platform::window_rect(tb).map_or((0, 0), |r| (r.width(), r.height()));
+                let origin = platform::toolbar_origin(w.client, size);
+                let due = t.raised.is_none_or(|at| at.elapsed() > RAISE_EVERY);
+                if t.placed != Some(origin) || due || !self.control.state().toolbar_shown {
+                    platform::place_toolbar(tb, origin.0, origin.1);
+                    t.placed = Some(origin);
+                    t.raised = Some(Instant::now());
+                    self.control.state().toolbar_shown = true;
+                }
+            }
+            None => {
+                if self.control.state().toolbar_shown {
+                    self.hide_toolbar();
+                    t.placed = None;
+                }
+            }
+        }
+    }
+
+    fn hide_toolbar(&self) {
+        let mut s = self.control.state();
+        if let Some(tb) = s.toolbar {
+            platform::hide(tb);
+        }
+        s.toolbar_shown = false;
+    }
+
+    fn end(&self, code: Option<i32>, by_user: bool, error: Option<String>) {
+        self.hide_toolbar();
+        {
+            let mut s = self.control.state();
+            if let Some(e) = &error {
+                s.push_log(e);
+            }
+            s.phase = Phase::Ended(Ending { code, by_user, error });
+            s.window = None;
+            s.pid = None;
+        }
+        (self.control.notify)(Event::Ended);
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+
+    /// A stand-in for FreeRDP: writes its arguments and stdin to `out`, prints a log line with a
+    /// password in it and exits with `code`.
+    fn fake_freerdp(dir: &std::path::Path, code: i32) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let script = dir.join("fake-freerdp");
+        let out = dir.join("out");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"argv: $*\" > '{o}'\ncat >> '{o}'\necho 'log /p:geheim'\nexit {code}\n",
+                o = out.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    fn wait_end(control: &Control) -> Ending {
+        let started = Instant::now();
+        loop {
+            if let Phase::Ended(e) = &control.state().phase {
+                return e.clone();
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "the session did not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn the_password_goes_through_stdin_never_the_command_line() {
+        let dir = std::env::temp_dir().join(format!("fenestra-session-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = fake_freerdp(&dir, 154);
+        let ended = Arc::new(Mutex::new(0));
+        let seen = ended.clone();
+        let notify: Notify = Arc::new(move |e| {
+            if e == Event::Ended {
+                *seen.lock().unwrap() += 1;
+            }
+        });
+        let payload: Payload = Box::new(|| Ok(Zeroizing::new("/v:pc\n/u:u\n/p:geheim\n/f\n".to_owned())));
+        let session = Session::start(1, "Test".into(), ToolbarMode::AutoHide, program, payload, notify).unwrap();
+        let ending = wait_end(session.control());
+        assert_eq!(ending, Ending { code: Some(154), by_user: false, error: None });
+        let out = std::fs::read_to_string(dir.join("out")).unwrap();
+        assert_eq!(out, "argv: /args-from:stdin\n/v:pc\n/u:u\n/p:geheim\n/f\n");
+        // The log threads may still be reading for a moment.
+        std::thread::sleep(Duration::from_millis(200));
+        let log: Vec<String> = session.control().state().log.iter().cloned().collect();
+        assert!(log.iter().any(|l| l == "log /p:••••••"), "{log:?}");
+        assert!(!log.iter().any(|l| l.contains("geheim")));
+        assert_eq!(*ended.lock().unwrap(), 1);
+        assert_eq!(session.toolbar_title(), "Fenestra Toolbar 1");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_program_is_an_error_at_start() {
+        let notify: Notify = Arc::new(|_| {});
+        let payload: Payload = Box::new(|| Ok(Zeroizing::new(String::new())));
+        let err =
+            Session::start(2, "x".into(), ToolbarMode::Off, "/does/not/exist".into(), payload, notify).unwrap_err();
+        assert!(err.contains("/does/not/exist"));
+    }
+
+    #[test]
+    fn a_payload_error_stops_the_start() {
+        let notify: Notify = Arc::new(|_| {});
+        let payload: Payload = Box::new(|| Err("kein Passwort".to_owned()));
+        let err = Session::start(3, "x".into(), ToolbarMode::Off, "/bin/true".into(), payload, notify).unwrap_err();
+        assert_eq!(err, "kein Passwort");
+    }
+
+    #[test]
+    fn disconnect_while_connecting_stops_freerdp() {
+        let dir = std::env::temp_dir().join(format!("fenestra-session-hang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("hang");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::write(&script, "#!/bin/sh\ncat > /dev/null\nexec sleep 30\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let notify: Notify = Arc::new(|_| {});
+        let payload: Payload = Box::new(|| Ok(Zeroizing::new("/v:pc\n".to_owned())));
+        let session = Session::start(4, "x".into(), ToolbarMode::Off, script, payload, notify).unwrap();
+        session.control().disconnect();
+        let ending = wait_end(session.control());
+        assert!(ending.by_user);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reconnect_starts_freerdp_again() {
+        let dir = std::env::temp_dir().join(format!("fenestra-session-re-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("hang");
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::write(&script, "#!/bin/sh\ncat > /dev/null\nexec sleep 30\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let calls = Arc::new(Mutex::new(0));
+        let counted = calls.clone();
+        let notify: Notify = Arc::new(|_| {});
+        let payload: Payload = Box::new(move || {
+            *counted.lock().unwrap() += 1;
+            Ok(Zeroizing::new("/v:pc\n".to_owned()))
+        });
+        let session = Session::start(5, "x".into(), ToolbarMode::Off, script, payload, notify).unwrap();
+        session.control().reconnect();
+        let started = Instant::now();
+        while session.control().state().starts < 2 {
+            assert!(started.elapsed() < Duration::from_secs(10), "no second start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*calls.lock().unwrap(), 2, "the payload (and the password) is produced anew");
+        session.control().disconnect();
+        let ending = wait_end(session.control());
+        assert!(ending.by_user);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

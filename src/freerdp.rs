@@ -1,0 +1,146 @@
+//! Finding and asking `freerdp-sdl3.exe`: where it is, which version it has, which monitors it
+//! sees.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use crate::monitors::{self, Monitor};
+
+/// The file name of the SDL3 client.
+pub const PROGRAM: &str = if cfg!(windows) { "freerdp-sdl3.exe" } else { "sdl3-freerdp" };
+
+/// The first FreeRDP version that reads its arguments from stdin (`/args-from:stdin`).
+pub const MIN_VERSION: (u32, u32) = (3, 0);
+
+/// How long a query (`/version`, `/list:monitor`) may take.
+const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Starts a hidden child process (no console window on Windows).
+pub fn command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    hide_console(&mut cmd);
+    cmd
+}
+
+/// `CREATE_NO_WINDOW`: FreeRDP is a console program; without it a console window would open.
+#[cfg(windows)]
+fn hide_console(cmd: &mut Command) {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    cmd.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_cmd: &mut Command) {}
+
+/// The program Fenestra starts: the configured path, else `freerdp-sdl3.exe` next to Fenestra,
+/// else the first one in `PATH`. `None` when none of them exists.
+pub fn find(configured: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = configured.filter(|p| !p.as_os_str().is_empty()) {
+        return path.is_file().then(|| path.to_owned());
+    }
+    let beside = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join(PROGRAM)));
+    if let Some(path) = beside.filter(|p| p.is_file()) {
+        return Some(path);
+    }
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).map(|d| d.join(PROGRAM)).collect::<Vec<_>>())
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// Runs `program args` without a window and returns what it printed (stdout and stderr), or why
+/// it failed. It is ended after ten seconds.
+pub fn query(program: &Path, args: &[&str]) -> Result<String, String> {
+    let mut child = command(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{} lässt sich nicht starten: {e}", program.display()))?;
+    let mut out = child.stdout.take();
+    let mut err = child.stderr.take();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(o) = out.as_mut() {
+            let _ = o.read_to_string(&mut text);
+        }
+        let mut more = String::new();
+        if let Some(e) = err.as_mut() {
+            let _ = e.read_to_string(&mut more);
+        }
+        text.push_str(&more);
+        text
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() > QUERY_TIMEOUT => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{} hat nicht rechtzeitig geantwortet.", program.display()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    reader.join().map_err(|_| "Die Ausgabe von FreeRDP ließ sich nicht lesen.".to_owned())
+}
+
+/// The version FreeRDP prints for `/version`: `This is FreeRDP version 3.26.1 (…)`.
+pub fn parse_version(output: &str) -> Option<(u32, u32, u32)> {
+    let rest = output.split("FreeRDP version ").nth(1)?;
+    let word = rest.split_whitespace().next()?;
+    let mut parts = word.split(['.', '-', '+']).map(|p| p.parse::<u32>().ok());
+    Some((parts.next()??, parts.next()??, parts.next().flatten().unwrap_or(0)))
+}
+
+/// The version of `program`, or why it is unknown.
+pub fn version(program: &Path) -> Result<(u32, u32, u32), String> {
+    let out = query(program, &["/version"])?;
+    parse_version(&out).ok_or_else(|| "FreeRDP nennt keine Version.".to_owned())
+}
+
+/// Whether `version` reads its arguments from stdin.
+pub fn supports_stdin(version: (u32, u32, u32)) -> bool {
+    (version.0, version.1) >= MIN_VERSION
+}
+
+/// The monitors as FreeRDP numbers them.
+pub fn list_monitors(program: &Path) -> Result<Vec<Monitor>, String> {
+    let out = query(program, &["/list:monitor"])?;
+    let found = monitors::parse(&out);
+    if found.is_empty() { Err("FreeRDP hat keine Monitore gemeldet.".to_owned()) } else { Ok(found) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions() {
+        assert_eq!(parse_version("This is FreeRDP version 3.26.1 (3.26.1-2009-g123)"), Some((3, 26, 1)));
+        assert_eq!(parse_version("This is FreeRDP version 3.0-dev (git n/a)"), Some((3, 0, 0)));
+        assert_eq!(parse_version("nothing"), None);
+        assert!(supports_stdin((3, 26, 1)));
+        assert!(!supports_stdin((2, 11, 7)));
+    }
+
+    #[test]
+    fn a_configured_path_that_does_not_exist_is_not_replaced() {
+        assert_eq!(find(Some(Path::new("/does/not/exist/freerdp-sdl3.exe"))), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn query_returns_the_output_and_stops_a_hanging_program() {
+        let out = query(Path::new("/bin/sh"), &["-c", "echo out; echo err >&2"]).unwrap();
+        assert!(out.contains("out") && out.contains("err"));
+        assert!(query(Path::new("/does/not/exist"), &[]).is_err());
+    }
+}

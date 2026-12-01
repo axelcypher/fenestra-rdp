@@ -2,6 +2,82 @@
 
 Leichter Starter für [FreeRDP](https://www.freerdp.com/) (`freerdp-sdl3.exe`) unter Windows:
 gespeicherte Verbindungen statt `.bat`, ein Einstellungsdialog und eine kleine Toolbar während
-der Verbindung. Teil der Latinum-Familie (Tessera, Castellan, Cavea, Scry).
+der Verbindung. Teil der Latinum-Familie (Tessera, Castellan, Cavea, Scry) und im selben Design.
 
-Passwörter liegen nie in der Konfiguration, sondern in der Windows-Anmeldeinformationsverwaltung.
+Passwörter liegen nie in der Konfiguration und nie in einer Befehlszeile, sondern in der
+Windows-Anmeldeinformationsverwaltung.
+
+## Einrichten
+
+1. Den Zip-Ordner entpacken, zum Beispiel nach `F:\Tools\Fenestra`.
+2. `fenestra.exe` starten. Liegt `freerdp-sdl3.exe` daneben oder im `PATH`, findet Fenestra es
+   selbst; sonst den Pfad unter **Allgemein** eintragen. Fenestra braucht FreeRDP 3 oder neuer
+   (geprüft mit 3.26).
+3. **Aus .bat importieren**: die Zeile aus der bisherigen `.bat` einfügen, etwa
+   `start .\freerdp-sdl3.exe /monitors:2 /f /w:1915 /h:1000 /window-position:1920x0 /v:pc.example.internal /u:user@example.com`.
+   Fenestra übernimmt Rechner, Benutzer, Monitore, Größe, Position und die übrigen Schalter;
+   Unbekanntes landet unter *Weitere Argumente*, ein Passwort (`/p:`) wird nie übernommen.
+4. **Verbinden**: Beim ersten Mal fragt Fenestra einmal nach dem Passwort und legt es in der
+   Anmeldeinformationsverwaltung ab (Eintrag `fenestra/<benutzer>@<rechner>`).
+
+## Während der Verbindung
+
+Oben mittig über der Sitzung sitzt die Toolbar. Sie zeigt Name und Dauer der Verbindung und hat
+Knöpfe für Vollbild, Minimieren, Tastatur und Maus fangen oder freigeben, Neu verbinden,
+Einstellungen, Anheften und Trennen. Ohne Anheften schrumpft sie kurz nach dem Verlassen zu
+einem schmalen Griff und öffnet sich wieder, wenn der Mauszeiger ihn berührt. Sie erscheint nur,
+solange die Sitzung im Vordergrund ist, und nimmt der Sitzung nie die Tastatur weg.
+
+Vollbild und Fangen schickt die Toolbar als FreeRDPs Tastenkürzel (rechte Umschalttaste + Enter
+bzw. + G). Wer diese Kürzel in `sdl-freerdp.json` geändert hat, nutzt dafür die eigenen Tasten.
+
+Pro Verbindung einstellbar: Toolbar automatisch ausblenden, immer zeigen oder aus.
+
+## Verknüpfung auf dem Desktop
+
+`fenestra.exe --connect "Arbeitsplatz"` verbindet sofort; endet die Verbindung normal, schließt
+sich Fenestra wieder. Die fertige Zeile steht in den Einstellungen der Verbindung unter
+*Erweitert → Verknüpfung*.
+
+## Passwort
+
+* **Gespeichert** (Standard): Fenestra liest es beim Verbinden aus der
+  Anmeldeinformationsverwaltung und gibt es FreeRDP über die Standardeingabe
+  (`/args-from:stdin`), nicht über die Befehlszeile, die andere Programme sehen könnten.
+* **Jedes Mal fragen**: Fenestra speichert nichts; FreeRDP fragt selbst.
+* Meldet der Server eine falsche Anmeldung, bietet Fenestra *Passwort ändern* an.
+
+## Konfiguration
+
+`%APPDATA%\Fenestra\config.toml`, von Fenestra geschrieben und von Hand lesbar:
+
+```toml
+minimize-on-connect = true
+
+[[profiles]]
+name = "Arbeitsplatz"
+host = "pc.example.internal"
+username = "user@example.com"
+password = "stored"        # oder "ask"
+certificate = "ask"        # "tofu" oder "ignore"
+toolbar = "auto-hide"      # "pinned" oder "off"
+extra-args = ["/gfx:AVC444"]
+
+[profiles.display]
+mode = "fullscreen"        # oder "window"
+monitors = [2]
+width = 1915
+height = 1000
+position = { x = 1920, y = 0 }
+dynamic-resolution = true
+
+[profiles.resources]
+clipboard = true
+audio = "local"            # "remote" oder "off"
+```
+
+## Entwicklung
+
+Rust 2024 (MSRV 1.89) mit eframe/egui. Aufbau und Entscheidungen:
+[docs/architecture.md](docs/architecture.md), Releases: [docs/releasing.md](docs/releasing.md),
+Reviews: [docs/reviews/README.md](docs/reviews/README.md), Arbeitsregeln: [CLAUDE.md](CLAUDE.md).

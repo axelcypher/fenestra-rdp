@@ -1,0 +1,301 @@
+//! The FreeRDP arguments of a profile, and how they reach FreeRDP.
+//!
+//! Fenestra starts `freerdp-sdl3.exe /args-from:stdin` and writes the arguments to its standard
+//! input, one per line ([`stdin_payload`]). The password is one of these lines, so it never
+//! appears in the command line of the process, which every program of the user could read.
+//!
+//! FreeRDP reads a line up to its line break and stops at the first empty line; it removes only
+//! the line break. An argument therefore must not be empty and must not contain a line break,
+//! which [`crate::validate`] checks before a connection starts.
+
+use zeroize::Zeroizing;
+
+use crate::config::{Audio, CertificateMode, DEFAULT_PORT, DisplayMode, Profile};
+use crate::secret::Secret;
+
+/// The only command-line argument Fenestra passes: everything else comes through stdin.
+pub const ARGS_FROM_STDIN: &str = "/args-from:stdin";
+
+/// What a password looks like in [`preview`].
+const HIDDEN: &str = "••••••";
+
+/// The value of `/v:`: the host, in brackets when it is an IPv6 address and a port follows, and
+/// the port when it is not 3389.
+pub fn server(profile: &Profile) -> String {
+    let host = profile.host.trim();
+    if profile.port() == DEFAULT_PORT {
+        host.to_owned()
+    } else if host.contains(':') {
+        format!("[{host}]:{}", profile.port())
+    } else {
+        format!("{host}:{}", profile.port())
+    }
+}
+
+/// The FreeRDP arguments of `profile`, without the password.
+pub fn arguments(profile: &Profile) -> Vec<String> {
+    let mut args = vec![format!("/v:{}", server(profile))];
+    if !profile.username.trim().is_empty() {
+        args.push(format!("/u:{}", profile.username.trim()));
+    }
+    if !profile.domain.trim().is_empty() {
+        args.push(format!("/d:{}", profile.domain.trim()));
+    }
+    let d = &profile.display;
+    if d.mode == DisplayMode::Fullscreen {
+        args.push("/f".to_owned());
+    }
+    if !d.monitors.is_empty() {
+        let ids: Vec<String> = d.monitors.iter().map(u32::to_string).collect();
+        args.push(format!("/monitors:{}", ids.join(",")));
+    }
+    if d.span {
+        args.push("/multimon".to_owned());
+    }
+    if let Some(w) = d.width {
+        args.push(format!("/w:{w}"));
+    }
+    if let Some(h) = d.height {
+        args.push(format!("/h:{h}"));
+    }
+    if let Some(p) = d.position {
+        args.push(format!("/window-position:{}x{}", p.x, p.y));
+    }
+    if d.dynamic_resolution {
+        args.push("/dynamic-resolution".to_owned());
+    }
+    if d.smart_sizing {
+        args.push("/smart-sizing".to_owned());
+    }
+    let r = &profile.resources;
+    args.push(if r.clipboard { "+clipboard" } else { "-clipboard" }.to_owned());
+    match r.audio {
+        Audio::Local => args.push("/sound".to_owned()),
+        Audio::Remote => args.push("/audio-mode:1".to_owned()),
+        Audio::Off => args.push("/audio-mode:2".to_owned()),
+    }
+    if r.microphone {
+        args.push("/microphone".to_owned());
+    }
+    if r.home_drive {
+        args.push("+home-drive".to_owned());
+    }
+    for drive in &r.drives {
+        args.push(format!("/drive:{},{}", drive.name.trim(), drive.path.trim()));
+    }
+    match profile.certificate {
+        CertificateMode::Ask => {}
+        CertificateMode::Tofu => args.push("/cert:tofu".to_owned()),
+        CertificateMode::Ignore => args.push("/cert:ignore".to_owned()),
+    }
+    args.extend(profile.extra_args.iter().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()));
+    args
+}
+
+/// Whether `arg` names the computer or the account (`/v:`, `/u:`, `/d:`): the password follows
+/// these.
+fn is_identity(arg: &str) -> bool {
+    arg.starts_with("/v:") || arg.starts_with("/u:") || arg.starts_with("/d:")
+}
+
+/// Where the password goes among `args`: after the leading identity arguments.
+fn password_index(args: &[String]) -> usize {
+    args.iter().position(|a| !is_identity(a)).unwrap_or(args.len())
+}
+
+/// What Fenestra writes to FreeRDP's standard input: every argument on a line of its own, the
+/// password (`/p:`) after the user name. The buffer is wiped when it is dropped.
+pub fn stdin_payload(args: &[String], password: Option<&Secret>) -> Zeroizing<String> {
+    let password = password.filter(|p| !p.is_empty());
+    let extra = password.map_or(0, |p| p.expose().len() + 4);
+    let mut payload = Zeroizing::new(String::with_capacity(args.iter().map(|a| a.len() + 1).sum::<usize>() + extra));
+    let at = password_index(args);
+    for (i, arg) in args.iter().enumerate() {
+        if i == at
+            && let Some(secret) = password
+        {
+            push_password(&mut payload, secret);
+        }
+        payload.push_str(arg);
+        payload.push('\n');
+    }
+    if at == args.len()
+        && let Some(secret) = password
+    {
+        push_password(&mut payload, secret);
+    }
+    payload
+}
+
+/// Appends the line `/p:<password>`.
+fn push_password(payload: &mut String, secret: &Secret) {
+    payload.push_str("/p:");
+    payload.push_str(secret.expose());
+    payload.push('\n');
+}
+
+/// The command line as a person would type it, with the password hidden: for the preview in the
+/// settings. Arguments with spaces are quoted.
+pub fn preview(program: &str, args: &[String], with_password: bool) -> String {
+    let quote = |a: &str| if a.contains(' ') { format!("\"{a}\"") } else { a.to_owned() };
+    let mut parts: Vec<String> = args.iter().map(|a| quote(a)).collect();
+    if with_password {
+        parts.insert(password_index(args), format!("/p:{HIDDEN}"));
+    }
+    parts.insert(0, quote(program));
+    parts.join(" ")
+}
+
+/// `line` with the value of a `/p:` or `/password:` argument hidden, for log lines of FreeRDP
+/// that Fenestra shows.
+pub fn redact(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    loop {
+        let found = ["/p:", "/password:", "-p:"].iter().filter_map(|m| rest.find(m).map(|i| (i, m.len()))).min();
+        let Some((at, len)) = found else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..at + len]);
+        out.push_str(HIDDEN);
+        let after = &rest[at + len..];
+        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+        rest = &after[end..];
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Display, Drive, Position, Resources};
+
+    /// The profile of the `.bat` this tool replaces.
+    fn bat_profile() -> Profile {
+        Profile {
+            name: "Rechner".into(),
+            host: "192.0.2.10".into(),
+            username: "user@example.com".into(),
+            display: Display {
+                monitors: vec![2],
+                width: Some(1915),
+                height: Some(1000),
+                position: Some(Position { x: 1920, y: 0 }),
+                dynamic_resolution: false,
+                ..Display::default()
+            },
+            ..Profile::default()
+        }
+    }
+
+    #[test]
+    fn the_bat_command_line_becomes_these_arguments() {
+        assert_eq!(
+            arguments(&bat_profile()),
+            [
+                "/v:192.0.2.10",
+                "/u:user@example.com",
+                "/f",
+                "/monitors:2",
+                "/w:1915",
+                "/h:1000",
+                "/window-position:1920x0",
+                "+clipboard",
+                "/sound",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_option_has_its_argument() {
+        let p = Profile {
+            host: "fe80::1".into(),
+            port: Some(3390),
+            username: "u".into(),
+            domain: "D".into(),
+            certificate: CertificateMode::Tofu,
+            display: Display {
+                mode: DisplayMode::Window,
+                monitors: vec![1, 2],
+                span: true,
+                smart_sizing: true,
+                ..Display::default()
+            },
+            resources: Resources {
+                clipboard: false,
+                audio: Audio::Off,
+                microphone: true,
+                home_drive: true,
+                drives: vec![Drive { name: "Daten".into(), path: r"D:\Daten".into() }],
+            },
+            extra_args: vec!["/gfx:AVC444".into(), "  ".into()],
+            ..Profile::default()
+        };
+        assert_eq!(
+            arguments(&p),
+            [
+                "/v:[fe80::1]:3390",
+                "/u:u",
+                "/d:D",
+                "/monitors:1,2",
+                "/multimon",
+                "/dynamic-resolution",
+                "/smart-sizing",
+                "-clipboard",
+                "/audio-mode:2",
+                "/microphone",
+                "+home-drive",
+                r"/drive:Daten,D:\Daten",
+                "/cert:tofu",
+                "/gfx:AVC444",
+            ]
+        );
+        let remote = Profile { resources: Resources { audio: Audio::Remote, ..Resources::default() }, ..p };
+        assert!(arguments(&remote).contains(&"/audio-mode:1".to_owned()));
+    }
+
+    #[test]
+    fn the_password_follows_the_user_name_on_its_own_line() {
+        let args = arguments(&bat_profile());
+        let secret = Secret::new("p ä ss!".into());
+        let payload = stdin_payload(&args, Some(&secret));
+        let lines: Vec<&str> = payload.lines().collect();
+        assert_eq!(&lines[..3], ["/v:192.0.2.10", "/u:user@example.com", "/p:p ä ss!"]);
+        assert_eq!(lines.len(), args.len() + 1);
+        assert!(payload.ends_with('\n'));
+        assert!(!payload.contains("\n\n"), "an empty line would end FreeRDP's arguments");
+    }
+
+    #[test]
+    fn without_a_password_the_lines_are_the_arguments() {
+        let args = arguments(&bat_profile());
+        let payload = stdin_payload(&args, None);
+        assert_eq!(payload.lines().collect::<Vec<_>>(), args);
+        let empty = Secret::default();
+        assert_eq!(*stdin_payload(&args, Some(&empty)), *payload);
+    }
+
+    #[test]
+    fn a_password_is_added_even_when_only_identity_arguments_exist() {
+        let args = vec!["/v:h".to_owned(), "/u:u".to_owned()];
+        let payload = stdin_payload(&args, Some(&Secret::new("x".into())));
+        assert_eq!(payload.lines().collect::<Vec<_>>(), ["/v:h", "/u:u", "/p:x"]);
+    }
+
+    #[test]
+    fn the_preview_hides_the_password() {
+        let args = arguments(&bat_profile());
+        let shown = preview("freerdp-sdl3.exe", &args, true);
+        assert!(shown.starts_with("freerdp-sdl3.exe /v:192.0.2.10 /u:user@example.com /p:•••••• /f"));
+        assert!(!preview("freerdp-sdl3.exe", &args, false).contains("/p:"));
+        assert!(preview(r"C:\Program Files\x.exe", &args, false).starts_with("\"C:\\Program Files\\x.exe\""));
+    }
+
+    #[test]
+    fn log_lines_never_show_a_password() {
+        assert_eq!(redact("args: /v:h /p:geheim /f"), "args: /v:h /p:•••••• /f");
+        assert_eq!(redact("/password:abc"), "/password:••••••");
+        assert_eq!(redact("nothing here"), "nothing here");
+        assert_eq!(redact("/p:a /p:b"), "/p:•••••• /p:••••••");
+    }
+}
