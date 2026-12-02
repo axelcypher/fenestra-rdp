@@ -101,7 +101,7 @@ jobs:
             $problem = if (-not $used) { 'fenestra.exe ist nicht signiert (Secrets LATINUM_SIGN_PFX_BASE64 und LATINUM_SIGN_PASSWORD fehlen)' }
               elseif (-not $expected) { "$cer fehlt" }
               elseif ($used -ne $expected) { "signiert mit $used, $cer ist $expected" }
-            if ($problem -and $release) { throw "$problem. Ein Release wird nur mit dem Latinum-Zertifikat veröffentlicht." }
+            if ($problem -and $release) { throw "$problem. Ein Release wird nur mit dem Latinum-Zertifikat veröffentlicht (release.yml gibt die Secrets nur auf main weiter)." }
             if ($problem) { Write-Output "::warning::$problem." }
           } finally {
             Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
