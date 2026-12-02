@@ -20,5 +20,6 @@ concurrency:
 jobs:
   package:
     uses: ./.github/workflows/package.yml
+    secrets: inherit
     with:
       channel: test

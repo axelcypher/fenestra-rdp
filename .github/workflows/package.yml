@@ -1,7 +1,9 @@
 name: Package
 
-# Builds the Windows zip of Fenestra (fenestra.exe, README.md, LICENSE), the program on its own
-# (for the update inside Fenestra) and the SHA-256 checksums of both.
+# Builds the Windows zip of Fenestra (fenestra.exe, README.md, LICENSE, latinum-codesign.cer),
+# the program on its own (for the update inside Fenestra) and the SHA-256 checksums of both.
+# fenestra.exe is signed with the Latinum certificate (secrets LATINUM_SIGN_PFX_BASE64 and
+# LATINUM_SIGN_PASSWORD; the callers pass their secrets on with `secrets: inherit`).
 # No tests: CI tests the same commit.
 # Called by testbuild.yml and release.yml:
 #
@@ -63,6 +65,38 @@ jobs:
         run: ./.github/scripts/release.sh info "${{ inputs.channel }}"
       - name: Build
         run: cargo build --release --locked
+      - name: Sign
+        # The Latinum certificate (docs/releasing.md#signieren). A release is only published
+        # signed with the certificate of packaging/latinum-codesign.cer; a test build without the
+        # secrets only warns.
+        shell: pwsh
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          SIGN_PFX_BASE64: ${{ secrets.LATINUM_SIGN_PFX_BASE64 }}
+          LATINUM_SIGN_PASSWORD: ${{ secrets.LATINUM_SIGN_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'latinum-signing'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          try {
+            if ($env:SIGN_PFX_BASE64) {
+              $env:LATINUM_SIGN_PFX = Join-Path $dir 'codesign.pfx'
+              [IO.File]::WriteAllBytes($env:LATINUM_SIGN_PFX, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+            }
+            # Only the secrets count, not a certificate file of the runner's user.
+            $used = ./packaging/sign.ps1 -Files target/release/fenestra.exe -PropertiesFile ''
+            $cer = 'packaging/latinum-codesign.cer'
+            $expected = if (Test-Path -LiteralPath $cer) {
+              (New-Object Security.Cryptography.X509Certificates.X509Certificate2((Resolve-Path -LiteralPath $cer).Path)).Thumbprint
+            }
+            $problem = if (-not $used) { 'fenestra.exe ist nicht signiert (Secrets LATINUM_SIGN_PFX_BASE64 und LATINUM_SIGN_PASSWORD fehlen)' }
+              elseif (-not $expected) { "$cer fehlt" }
+              elseif ($used -ne $expected) { "signiert mit $used, $cer ist $expected" }
+            if ($problem -and $env:CHANNEL -eq 'release') { throw "$problem. Ein Release wird nur mit dem Latinum-Zertifikat veröffentlicht." }
+            if ($problem) { Write-Output "::warning::$problem." }
+          } finally {
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - name: Pack
         shell: pwsh
         env:
@@ -73,6 +107,8 @@ jobs:
           $stage = Join-Path $env:RUNNER_TEMP $env:NAME
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item target/release/fenestra.exe, README.md, LICENSE -Destination $stage
+          # The public certificate, for trusting it once (README.md, "Signatur").
+          if (Test-Path packaging/latinum-codesign.cer) { Copy-Item packaging/latinum-codesign.cer -Destination $stage }
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/$env:NAME.zip" -Force
           # The program on its own, for the update inside Fenestra (src/update).
           Copy-Item target/release/fenestra.exe -Destination "dist/$env:NAME.exe"

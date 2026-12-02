@@ -22,6 +22,25 @@ Die Version bleibt, nur die Build-Nummer wächst. Der Testbuild bleibt 14 Tage a
 liegt, wenn der Lauf auf helen war, im Buildordner (`vars.TESTBUILD_DIR`, Standard
 `F:\Repositories\Builds`). Veröffentlicht wird nichts.
 
+## Signieren
+
+`fenestra.exe` wird in `package.yml` mit dem **Latinum-Zertifikat** signiert, demselben für
+alle Latinum-Apps: selbst ausgestellt (`CN=Latinum`, Code-Signing, SHA-256), kostenlos. Der
+öffentliche Teil liegt als [`packaging/latinum-codesign.cer`](../packaging/latinum-codesign.cer)
+im Repository; die PFX liegt auf helen unter `%USERPROFILE%\.keystores\latinum-codesign.pfx`
+(Passwort in `latinum-codesign.properties` daneben) und als Repository-Secrets
+`LATINUM_SIGN_PFX_BASE64` und `LATINUM_SIGN_PASSWORD`.
+
+* Signiert wird mit `packaging/sign.ps1` (aus Castellan übernommen): signtool aus dem Windows
+  SDK, SHA-256, Zeitstempel nach RFC 3161 (ohne Antwort des Dienstes signiert es ohne und
+  warnt). Lokal reicht `.\packaging\sign.ps1 -Files target\release\fenestra.exe`.
+* Ein Release wird nur veröffentlicht, wenn die Signatur vom Zertifikat aus
+  `packaging/latinum-codesign.cer` stammt; ein Testbuild ohne Secrets warnt nur.
+* Signiert wird vor Zip und Prüfsummen; das Update in Fenestra lädt also dieselbe signierte
+  Datei. Das Zip enthält zusätzlich `latinum-codesign.cer` für den Vertrauensschritt.
+* Ein neues Zertifikat: PFX und Secrets in allen fünf Repositorys tauschen und die `.cer` hier
+  ersetzen. Wer dem alten vertraut hat, braucht einmal den Admin-Befehl aus dem README.
+
 ## Wann ein Release fällig ist
 
 Claude entscheidet nach dieser Regel, ohne den Auftraggeber zu fragen (wie bei Tessera).

@@ -36,6 +36,21 @@ bzw. + G). Wer diese Kürzel in `sdl-freerdp.json` geändert hat, nutzt dafür d
 
 Pro Verbindung einstellbar: Toolbar automatisch ausblenden, immer zeigen oder aus.
 
+## Signatur
+
+`fenestra.exe` ist mit dem Latinum-Zertifikat signiert, einem selbst ausgestellten Zertifikat
+für alle Latinum-Apps. Damit Windows den Herausgeber „Latinum“ kennt und nicht mehr nach einem
+unbekannten Herausgeber fragt, vertraut man ihm einmal, in einer PowerShell **als
+Administrator** im entpackten Ordner (dort liegt `latinum-codesign.cer`):
+
+```powershell
+Import-Certificate -FilePath .\latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\Root
+Import-Certificate -FilePath .\latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
+```
+
+SmartScreen kann eine aus dem Browser geladene Datei trotzdem noch einmal anhalten, weil es nur
+gekaufte Zertifikate mit Ruf kennt; Updates, die Fenestra selbst lädt, betrifft das nicht.
+
 ## Verknüpfung auf dem Desktop
 
 `fenestra.exe --connect "Arbeitsplatz"` verbindet sofort; endet die Verbindung normal, schließt
