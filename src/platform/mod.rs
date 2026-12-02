@@ -61,6 +61,14 @@ pub struct Candidate {
 /// this window only once the connection stands (`postConnect`).
 pub const SESSION_TITLE: &str = "FreeRDP:";
 
+/// Whether a window titled `window` is the session window for the expected `title`
+/// ([`crate::args::window_title`]): the client's own title starts with [`SESSION_TITLE`]; a title
+/// set with `/t:` is used as it is, so it must match exactly (a short one like `C` would
+/// otherwise match the client's dialog „Certificate for …“).
+pub fn is_session_title(window: &str, title: &str) -> bool {
+    if title == SESSION_TITLE { window.starts_with(SESSION_TITLE) } else { window == title }
+}
+
 /// The session window among the windows of a FreeRDP process: the largest window with the
 /// session title, a minimized one only when no other is open (its size is unknown). Windows
 /// without that title never count: the connecting or error dialog of the client can be large
@@ -151,6 +159,16 @@ mod tests {
 
     fn c(hwnd: Hwnd, w: i32, h: i32, minimized: bool) -> Candidate {
         Candidate { hwnd, client: Rect::new(0, 0, w, h), minimized, fullscreen: false, titled: false }
+    }
+
+    #[test]
+    fn a_title_of_its_own_must_match_exactly() {
+        assert!(is_session_title("FreeRDP: pc.example.internal:3390", SESSION_TITLE));
+        assert!(!is_session_title("Certificate for pc", SESSION_TITLE));
+        assert!(is_session_title("C", "C"));
+        assert!(!is_session_title("Certificate for pc", "C"));
+        assert!(!is_session_title("Credentials required for pc", "C"));
+        assert!(!is_session_title("FreeRDP: pc", "Arbeit"));
     }
 
     #[test]

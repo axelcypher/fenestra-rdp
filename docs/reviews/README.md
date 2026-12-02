@@ -26,6 +26,7 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 |-------|---------|------|----------|---------|
 | Erstfassung (PR #1) | 1 | 7.8 | nicht bestanden | [initial-attempt-1.md](initial-attempt-1.md) |
 | Erstfassung (PR #1) | 2 | 8.6 | bestanden | [initial-attempt-2.md](initial-attempt-2.md) |
+| Knöpfe der Liste, Status beim Verbinden (PR #2) | 1 | 8.2 | nicht bestanden | [fix-list-connect-attempt-1.md](fix-list-connect-attempt-1.md) |
 
 ## Offene Punkte
 
@@ -40,3 +41,12 @@ vier niedrige Punkte, die ebenfalls behoben sind: Schlüssel in Anführungszeich
 neu einzutragen ist, die Warnung nach dem Speichern bleibt sichtbar (Fenster wird dann nicht
 minimiert), und der Statustext des Passworts ist gegen den Plan getestet. Die Tests beider
 Reviews stecken in den regulären Tests. Keine Punkte offen.
+
+Knöpfe der Liste und Status beim Verbinden (PR #2): Versuch 1 mit 8.2 nicht bestanden. Behoben
+für Versuch 2: FR1-M1 (der zweite Klick eines Doppelklicks auf „Verbinden“ trennt nicht,
+`kit::single_click`), FR1-M2 (die Labels der Karte sind nicht auswählbar, ein Doppelklick auf
+den Namen verbindet), FR1-N1 (*Neu verbinden* prüft den Rechner erneut; der Beenden-Dialog nennt
+Verbindungen in der Prüfung), FR1-N2 (`/port:` gilt für die Prüfung, ein eigenes `/v:` lässt
+sie aus, ein eigener `/t:` muss genau passen) und FR1-N3 (Doku). Der Test für den Abbruch
+während der Prüfung steckt in den regulären Tests, die Doppelklick-Fälle sind als Tests in
+`ui::kit` nachgebaut.

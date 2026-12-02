@@ -39,8 +39,21 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerRespon
 /// background is registered before the content (`UiBuilder::sense`), so the buttons on the card
 /// keep their clicks; sensing with `Response::interact` after the content would put the card on
 /// top of its buttons and take every click.
+///
+/// Its labels cannot be selected: a selectable label takes clicks itself, so a double click on
+/// the name of a connection would mark a word instead of reaching the card.
 pub fn clickable_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
-    ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| card(ui, add).inner)
+    ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| {
+        ui.style_mut().interaction.selectable_labels = false;
+        card(ui, add).inner
+    })
+}
+
+/// Whether `response` was clicked once: the second click of a double click does not count. A
+/// button that is replaced by another one at the same place after a click (*Verbinden* by
+/// *Trennen*) does not take the second click of a double click as its own.
+pub fn single_click(response: &egui::Response) -> bool {
+    response.clicked() && !response.double_clicked()
 }
 
 /// A row of a card: the label in a column of [`LABEL_WIDTH`], the field to its right, a help line
@@ -254,27 +267,50 @@ mod tests {
         Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() }
     }
 
-    /// Clicks (`count` times) at the point `at` picks from the button's and the card's rect;
-    /// returns whether the button was clicked and whether the card was double-clicked.
-    fn click(count: usize, at: impl Fn(Rect, Rect) -> Pos2) -> (bool, bool) {
+    /// What a click sequence did.
+    #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+    struct Clicks {
+        /// Clicks the button took.
+        button: usize,
+        /// Of those, single clicks ([`super::single_click`]).
+        single: usize,
+        /// Whether the card saw a double click.
+        double: bool,
+    }
+
+    /// The rects of a card's label, its button and the card itself.
+    #[derive(Debug, Clone, Copy)]
+    struct Rects {
+        label: Rect,
+        button: Rect,
+        card: Rect,
+    }
+
+    /// Clicks (`count` times) at the point `at` picks from the rects of a card like a row of the
+    /// list (a name and a button).
+    fn click(count: usize, at: impl Fn(Rects) -> Pos2) -> Clicks {
         let ctx = egui::Context::default();
-        let (button_rect, card_rect) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
-        let (button, double) = (Cell::new(false), Cell::new(false));
+        let rects = Cell::new(Rects { label: Rect::NOTHING, button: Rect::NOTHING, card: Rect::NOTHING });
+        let clicks = Cell::new(Clicks::default());
         let mut run = |ui: &mut egui::Ui| {
+            let (mut r, mut c) = (rects.get(), clicks.get());
             let card = super::clickable_card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("Arbeitsplatz");
-                    let b = ui.button("Bearbeiten");
-                    button_rect.set(b.rect);
-                    button.set(button.get() || b.clicked());
+                    r.label = ui.label("Arbeitsplatz").rect;
+                    let b = ui.button("Verbinden");
+                    r.button = b.rect;
+                    c.button += usize::from(b.clicked());
+                    c.single += usize::from(super::single_click(&b));
                 });
             });
-            card_rect.set(card.response.rect);
-            double.set(double.get() || card.response.double_clicked());
+            r.card = card.response.rect;
+            c.double |= card.response.double_clicked();
+            rects.set(r);
+            clicks.set(c);
         };
         frame(&ctx, 0.0, vec![], &mut run);
         frame(&ctx, 0.1, vec![], &mut run);
-        let pos = at(button_rect.get(), card_rect.get());
+        let pos = at(rects.get());
         let mut time = 0.2;
         frame(&ctx, time, vec![Event::PointerMoved(pos)], &mut run);
         for _ in 0..count {
@@ -284,18 +320,31 @@ mod tests {
             }
         }
         frame(&ctx, time + 0.05, vec![], &mut run);
-        (button.get(), double.get())
+        clicks.get()
     }
 
     /// The buttons on a card in the list took no clicks (the card's double click lay on top).
     #[test]
     fn a_button_on_a_clickable_card_gets_its_click() {
-        assert_eq!(click(1, |button, _| button.center()), (true, false));
+        assert_eq!(click(1, |r| r.button.center()), Clicks { button: 1, single: 1, double: false });
     }
 
     #[test]
     fn a_double_click_on_the_card_itself_is_seen() {
-        let (_, double) = click(2, |_, card| card.right_bottom() - Vec2::splat(4.0));
-        assert!(double);
+        assert!(click(2, |r| r.card.right_bottom() - Vec2::splat(4.0)).double);
+    }
+
+    /// Selectable labels took the double click on the name of a connection.
+    #[test]
+    fn a_double_click_on_the_name_reaches_the_card() {
+        let clicks = click(2, |r| r.label.center());
+        assert_eq!(clicks, Clicks { button: 0, single: 0, double: true });
+    }
+
+    /// A double click on *Verbinden* connected and then hit *Trennen*, which took its place.
+    #[test]
+    fn a_double_click_on_a_button_is_one_single_click() {
+        let clicks = click(2, |r| r.button.center());
+        assert_eq!((clicks.button, clicks.single, clicks.double), (2, 1, false));
     }
 }

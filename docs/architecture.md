@@ -24,12 +24,13 @@ Linux geprüft.
 1. `ui::App::connect` prüft das Profil und FreeRDP (Version ≥ 3) und bestimmt die Quelle des
    Passworts: gespeichert (Ziel in der Anmeldeinformationsverwaltung), einmal eingegeben oder
    keins (*Jedes Mal fragen*). Fehlt ein gespeichertes Passwort, fragt Fenestra einmal danach.
-2. `session::Session::start` startet den Wächter. Der prüft zuerst, ob der Rechner auf seinem
-   Port antwortet (`session::reachable`, TCP, 5 Sekunden je Adresse; Zustand *Prüft, ob der
-   Rechner antwortet*). Antwortet er nicht, endet die Verbindung mit einer klaren Meldung
-   (unbekannter Name, abgelehnt, keine Antwort), und FreeRDP startet gar nicht. Ausgelassen wird
-   die Prüfung, wenn die weiteren Argumente ein Gateway, einen Proxy oder `/vmconnect` nennen
-   (`args::reach`). Danach startet er FreeRDP mit genau einem Argument, `/args-from:stdin`, und
+2. `session::Session::start` startet den Wächter. Der prüft vor jedem Start von FreeRDP (auch
+   bei *Neu verbinden*), ob der Rechner auf seinem Port antwortet (`session::reachable`, TCP,
+   5 Sekunden je Adresse; Zustand *Prüft, ob der Rechner antwortet*; *Trennen* bricht sofort
+   ab). Antwortet er nicht, endet die Verbindung mit einer klaren Meldung (unbekannter Name,
+   abgelehnt, keine Antwort), und FreeRDP startet gar nicht. Ein `/port:` in den weiteren
+   Argumenten gilt für die Prüfung; ausgelassen wird sie, wenn die weiteren Argumente ein
+   Gateway, einen Proxy, `/vmconnect` oder ein eigenes `/v:` nennen (`args::reach`). Danach startet er FreeRDP mit genau einem Argument, `/args-from:stdin`, und
    schreibt die Argumente zeilenweise in die Standardeingabe; das Passwort steht dort als
    `/p:` hinter Benutzer und Domäne. Danach wird die Standardeingabe geschlossen. Das Passwort
    erscheint so nie in einer Befehlszeile, die andere Prozesse lesen können.
@@ -45,13 +46,14 @@ Linux geprüft.
 Der Wächter (`session::Watcher`) läuft alle 150 ms: Er wartet auf das Ende des Prozesses, sucht
 das Sitzungsfenster, führt die Wünsche der Toolbar aus und legt die Toolbar oben mittig über die
 Sitzung. Sitzungsfenster ist nur ein Fenster des Prozesses mit dem Titel der Sitzung
-(`FreeRDP: <rechner>` bzw. der `/t:` aus den weiteren Argumenten, `args::window_title`); bei
-mehreren das größte. Der SDL-Client öffnet es erst, wenn die Verbindung steht (`postConnect`).
+(beginnt mit `FreeRDP: `, oder genau der `/t:` aus den weiteren Argumenten,
+`args::window_title`, `platform::is_session_title`); bei mehreren das größte. Der SDL-Client öffnet es erst, wenn die Verbindung steht (`postConnect`).
 Seine Dialoge (Verbinden, Fehler, Zertifikat) haben andere Titel und zählen nie, auch wenn sie
 auf einem skalierten Bildschirm groß sind; bis zum Sitzungsfenster gilt die Verbindung als
 *verbindet*. Erst dann minimiert Fenestra das Hauptfenster (*Nach dem Verbinden minimieren*,
-`Event::Connected`), damit eine fehlschlagende Verbindung es nicht versteckt. Sie wird versteckt, wenn die Sitzung nicht im Vordergrund oder minimiert
-ist, und jede Sekunde wieder nach oben geholt. Trennen schickt `WM_CLOSE` (FreeRDP trennt
+`Event::Connected`), damit eine fehlschlagende Verbindung es nicht versteckt. Die Toolbar wird
+versteckt, wenn die Sitzung nicht im Vordergrund oder minimiert ist, und jede Sekunde wieder
+nach oben geholt. Trennen schickt `WM_CLOSE` (FreeRDP trennt
 sauber); nach 5 Sekunden ohne Ende wird der Prozess beendet.
 
 Die Toolbar ist ein eigenes egui-Fenster (deferred viewport), damit sie auch gezeichnet wird,
