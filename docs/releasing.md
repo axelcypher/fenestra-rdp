@@ -50,8 +50,16 @@ Administratoren, den Nutzer und die Agenten-Konten lesbar), als Repository-Secre
   erreichbar ist. Prüfen: `certutil -dump latinum-codesign.cer` zeigt unter *Erweiterte
   Schlüsselverwendung* nur *Codesignatur* und unter *Basiseinschränkungen*
   *Subjekttyp=Endeinheit*.
-* Testbuilds signiert nur `dev`; ein von Hand gestarteter Testbuild eines anderen Branches
-  bekommt die Secrets nicht und bleibt unsigniert (Warnung).
+* Die Secrets gehen nur dorthin, wo signiert wird: `testbuild.yml` gibt sie nur auf `dev`
+  weiter, `release.yml` nur auf `main` und bei Versions-Tags `v*`. Ein von Hand gestarteter
+  Testbuild eines anderen Branches bleibt deshalb unsigniert (Warnung), ein von Hand gestarteter
+  Probelauf des Releases auf einem anderen Branch bricht beim Signieren ab. GitHub bietet dafür
+  Umgebungen mit Branch-Regel, die das auf dem Server erzwingen, für private Repositorys aber nur
+  in bezahlten Tarifen; die Sperre in den Workflows schützt vor so einem Lauf aus Versehen, nicht
+  vor einem absichtlich geänderten Workflow. Der CI-Job *Signing certificate and docs*
+  (`.github/scripts/check-signing.sh`) prüft bei jedem PR, dass beide Sperren bleiben, kein
+  anderer Workflow die Secrets liest, die `.cer` ein Code-Signing-Zertifikat für `CN=Latinum` ist
+  und dieses Dokument ihren Fingerabdruck nennt.
 * Ein Release wird nur veröffentlicht, wenn die Signatur vom Zertifikat aus
   `packaging/latinum-codesign.cer` stammt; ein Testbuild ohne Secrets warnt nur.
 * Signiert wird vor Zip und Prüfsummen; das Update in Fenestra lädt also dieselbe signierte
