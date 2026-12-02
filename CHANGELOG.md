@@ -19,8 +19,11 @@ Alle nennenswerten Änderungen an Fenestra. Format nach
   Umschalttaste erst, als sie schon wieder losgelassen war. Die Tasten kommen jetzt mit kurzer
   Pause und nur, solange die Sitzung im Vordergrund ist.
 - Während einer Verbindung zeigte die Taskleiste einen eigenen Knopf von FreeRDP. Die Fenster von
-  FreeRDP liegen jetzt unter Fenestras Knopf und tragen Fenestras Symbol. Eine früher angeheftete
-  Fenestra einmal neu anheften.
+  FreeRDP liegen jetzt von Anfang an unter Fenestras Knopf, tragen Fenestras Symbol und heißen
+  „<Verbindung> - Fenestra“ statt „FreeRDP: <Rechner>“. Eine früher angeheftete Fenestra lösen und
+  neu anheften.
+- Ein Doppelklick auf „Vollbild“ oder „Eingabe“ der Toolbar schaltete gleich wieder zurück; jetzt
+  zählt nur der erste Klick.
 
 ### Hinzugefügt
 

@@ -16,6 +16,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, Vec2, ViewportCommand};
 
+use super::kit;
 use super::theme::{self, icon, palette};
 use crate::platform::{self, Hwnd};
 use crate::session::{Control, Phase};
@@ -169,7 +170,8 @@ impl Toolbar {
                 if clicked.hovered() {
                     hovered = Some(tip);
                 }
-                clicked.clicked()
+                // The second click of a double click would toggle full screen or the grab back.
+                kit::single_click(&clicked)
             };
             if tool(ui, icon::FULLSCREEN, "Vollbild", "Vollbild ein oder aus", p.text) {
                 self.control.toggle_fullscreen();

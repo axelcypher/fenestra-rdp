@@ -27,22 +27,29 @@ liegt, wenn der Lauf auf helen war, im Buildordner (`vars.TESTBUILD_DIR`, Standa
 `fenestra.exe` wird in `package.yml` mit dem **Latinum-Zertifikat** signiert, demselben für
 alle Latinum-Apps: selbst ausgestellt (`CN=Latinum`, Code-Signing, SHA-256), kostenlos. Der
 öffentliche Teil liegt als [`packaging/latinum-codesign.cer`](../packaging/latinum-codesign.cer)
-im Repository; die PFX liegt auf helen unter `%USERPROFILE%\.keystores\latinum-codesign.pfx`
-(Passwort in `latinum-codesign.properties` daneben) und als Repository-Secrets
-`LATINUM_SIGN_PFX_BASE64` und `LATINUM_SIGN_PASSWORD`.
+im Repository (Fingerabdruck `ACBC5CA496DA5A78048D7257EFC973874D5233E3`, gültig bis
+29.11.2036). Die PFX liegt auf helen unter `F:\Repositories\.latinum-codesign\latinum-codesign.pfx`
+(Passwort in `latinum-codesign.properties` daneben, der Ordner ist nur für SYSTEM,
+Administratoren, den Nutzer und die Agenten-Konten lesbar), als Repository-Secrets
+`LATINUM_SIGN_PFX_BASE64` und `LATINUM_SIGN_PASSWORD` und als Sicherung in Vault unter
+`apps/windows/latinum/agent` (`CODESIGN_PFX_BASE64`, `CODESIGN_PASSWORD`, `CODESIGN_THUMBPRINT`).
 
 * Signiert wird mit `packaging/sign.ps1` (aus Castellan übernommen): signtool aus dem Windows
   SDK, SHA-256, Zeitstempel nach RFC 3161. Ein Release wird nur mit Zeitstempel signiert
   (`-RequireTimestamp`, sonst bricht der Lauf ab); ein Testbuild signiert ohne Antwort des
-  Dienstes ohne Zeitstempel und warnt. Lokal reicht
-  `.\packaging\sign.ps1 -Files target\release\fenestra.exe`.
+  Dienstes ohne Zeitstempel und warnt. Lokal auf helen:
+  `.\packaging\sign.ps1 -Files target\release\fenestra.exe -PropertiesFile
+  F:\Repositories\.latinum-codesign\latinum-codesign.properties`.
 * **Anforderungen an das Zertifikat** (Nutzer tragen es in `LocalMachine\Root` ein):
   einziger Zweck Code-Signing (EKU `1.3.6.1.5.5.7.3.3`), kein CA-Recht, privater Schlüssel in
-  der PFX, nicht abgelaufen. `sign.ps1` lehnt alles andere ab. So entsteht es:
+  der PFX, nicht abgelaufen. `sign.ps1` lehnt alles andere ab. Das jetzige ist am 02.12.2026
+  mit openssl (aus Git for Windows) entstanden: RSA 3072, SHA-256, 10 Jahre, `CA:FALSE` und
+  Key Usage *digitale Signatur* (beide kritisch), EKU nur Code-Signing; die PFX mit AES-256.
   `New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Latinum' -KeyAlgorithm RSA
-  -KeyLength 3072 -HashAlgorithm SHA256`. Prüfen: `certutil -dump latinum-codesign.cer` zeigt
-  unter *Erweiterte Schlüsselverwendung* nur *Codesignatur* und keine *Basiseinschränkungen*
-  mit *Subjekttyp=Zertifizierungsstelle*.
+  -KeyLength 3072 -HashAlgorithm SHA256` ergibt dasselbe, wo der Windows-Schlüsselspeicher
+  erreichbar ist. Prüfen: `certutil -dump latinum-codesign.cer` zeigt unter *Erweiterte
+  Schlüsselverwendung* nur *Codesignatur* und unter *Basiseinschränkungen*
+  *Subjekttyp=Endeinheit*.
 * Testbuilds signiert nur `dev`; ein von Hand gestarteter Testbuild eines anderen Branches
   bekommt die Secrets nicht und bleibt unsigniert (Warnung).
 * Ein Release wird nur veröffentlicht, wenn die Signatur vom Zertifikat aus
