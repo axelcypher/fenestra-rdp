@@ -76,8 +76,8 @@ impl std::fmt::Debug for Started {
 
 /// Starts `program args` for a session: without a console window, with its standard streams
 /// piped. On Windows the process carries Fenestra's identity in the taskbar from its start
-/// ([`crate::platform::spawn_as_fenestra`]), so no window of FreeRDP ever gets a taskbar button of
-/// its own; `std::process::Command` cannot hand that over.
+/// (`platform::spawn_as_fenestra`, only on Windows), so no window of FreeRDP ever gets a taskbar
+/// button of its own; `std::process::Command` cannot hand that over.
 pub fn start(program: &Path, args: &[&str]) -> io::Result<Started> {
     #[cfg(windows)]
     {

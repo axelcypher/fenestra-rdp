@@ -75,7 +75,7 @@ pub struct Candidate {
 /// ([`crate::args::window_title`]). Fenestra always passes a title (`/t:`, its own `<name> -
 /// Fenestra` or the user's), and the SDL client uses it as it is (`SdlContext::windowTitle`, in
 /// every release since 3.0), so it must match exactly: a short one like `C` would otherwise match
-/// the client's dialog „Certificate for …“, and the connecting dialog is „Connecting to '<title>'“.
+/// the client's dialog „Certificate for …“, and the connecting dialog is `Connecting to '<title>'`.
 /// The client opens the session window only once the connection stands (`postConnect`).
 pub fn is_session_title(window: &str, title: &str) -> bool {
     window == title
