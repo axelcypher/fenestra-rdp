@@ -21,7 +21,7 @@ use crate::credentials::{self, CredentialStore};
 use crate::exit_code::{self, Kind};
 use crate::platform::{self, Hwnd};
 use crate::secret::Secret;
-use crate::session::{Ending, Event, Notify, Payload, Phase, Session};
+use crate::session::{Ending, Event, Launch, Notify, Payload, Phase, Session};
 use crate::{args, freerdp, import, validate};
 
 /// The version shown in the window: `0.1.0 (build 12)`.
@@ -406,38 +406,44 @@ impl App {
         });
         let id = self.next_id;
         self.next_id += 1;
-        let notify = self.notify(ctx, id);
-        match Session::start(id, profile.name.clone(), profile.toolbar, program, payload, notify) {
-            Ok(session) => {
-                self.sessions.push(session);
-                // An old error goes; a warning from saving (an entry left behind) stays.
-                if self.notice.as_ref().is_some_and(|n| n.tone != Tone::Warning) {
-                    self.notice = None;
-                }
-                // A warning from saving stays visible: the window is not minimized for it.
-                if self.config.minimize_on_connect && self.notice.is_none() {
-                    ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
-                    self.minimized_by_us.store(true, Ordering::SeqCst);
-                }
-            }
+        // An old error goes; a warning from saving (an entry left behind) stays, and the window
+        // is then not minimized, so that it can be read.
+        if self.notice.as_ref().is_some_and(|n| n.tone != Tone::Warning) {
+            self.notice = None;
+        }
+        let minimize = self.config.minimize_on_connect && self.notice.is_none();
+        let notify = self.notify(ctx, id, minimize);
+        let launch = Launch { program, payload, reach: args::reach(&profile), title: args::window_title(&profile) };
+        match Session::start(id, profile.name.clone(), profile.toolbar, launch, notify) {
+            Ok(session) => self.sessions.push(session),
             Err(e) => self.notice = Some(Notice::error(e)),
         }
     }
 
-    /// What a session's watcher calls: redraw its toolbar and the list; when it ended, show the
-    /// main window again if Fenestra had minimized it.
-    fn notify(&self, ctx: &egui::Context, id: u64) -> Notify {
+    /// What a session's watcher calls: redraw its toolbar and the list; once the session window
+    /// is open, minimize the main window (`minimize`, *Nach dem Verbinden minimieren*); when the
+    /// session ended, show it again if Fenestra had minimized it. Minimizing waits for the
+    /// session window, so that a failing connection never hides the main window.
+    fn notify(&self, ctx: &egui::Context, id: u64, minimize: bool) -> Notify {
         let ctx = ctx.clone();
         let main = self.main_window;
         let restore = self.minimized_by_us.clone();
         Arc::new(move |event| {
             ctx.request_repaint_of(toolbar_id(id));
             ctx.request_repaint();
-            if event == Event::Ended
-                && restore.swap(false, Ordering::SeqCst)
-                && let Some(h) = main
-            {
-                platform::restore(h);
+            match event {
+                Event::Connected if minimize => {
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(true));
+                    restore.store(true, Ordering::SeqCst);
+                }
+                Event::Ended => {
+                    if restore.swap(false, Ordering::SeqCst)
+                        && let Some(h) = main
+                    {
+                        platform::restore(h);
+                    }
+                }
+                _ => {}
             }
         })
     }
@@ -697,11 +703,12 @@ impl App {
                         Phase::Connected { since } => {
                             (format!("Verbunden seit {}", toolbar::duration(since.elapsed().as_secs())), p.ok)
                         }
+                        Phase::Checking => ("Prüft, ob der Rechner antwortet …".to_owned(), p.weak),
                         Phase::Starting => ("Verbindet …".to_owned(), p.weak),
                         Phase::Ended(_) => ("Beendet".to_owned(), p.weak),
                     }
                 });
-                let response = kit::card(ui, |ui| {
+                let response = kit::clickable_card(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(
@@ -742,17 +749,19 @@ impl App {
                             {
                                 action = Some(ListAction::Edit(i));
                             }
+                            // *Trennen* takes the place of *Verbinden*: the second click of a
+                            // double click on *Verbinden* must not disconnect again.
                             if session.is_some() {
-                                if kit::danger(ui, "Trennen").clicked() {
+                                if kit::single_click(&kit::danger(ui, "Trennen")) {
                                     action = Some(ListAction::Disconnect(profile.name.clone()));
                                 }
-                            } else if kit::primary(ui, "Verbinden").clicked() {
+                            } else if kit::single_click(&kit::primary(ui, "Verbinden")) {
                                 action = Some(ListAction::Connect(profile.name.clone()));
                             }
                         });
                     });
                 });
-                if response.response.interact(egui::Sense::click()).double_clicked() && session.is_none() {
+                if response.response.double_clicked() && session.is_none() {
                     action = Some(ListAction::Connect(profile.name.clone()));
                 }
                 ui.add_space(6.0);
@@ -1011,12 +1020,17 @@ impl App {
             return;
         }
         let mut choice = None;
+        // FreeRDP starts in the watcher thread after the check: such a connection ends with Fenestra.
+        let checking = self.sessions.iter().any(|s| s.control().state().phase == Phase::Checking);
         egui::Modal::new(egui::Id::new("quit")).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.label(
                 RichText::new("Es sind noch Verbindungen offen").family(theme::semibold()).size(theme::SECTION_SIZE),
             );
             kit::weak(ui, "Ohne Fenestra laufen sie weiter, aber ohne Toolbar.");
+            if checking {
+                kit::weak(ui, "Eine Verbindung, die noch prüft, ob der Rechner antwortet, startet dann nicht mehr.");
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if kit::danger(ui, "Trennen und beenden").clicked() {

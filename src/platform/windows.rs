@@ -91,8 +91,9 @@ fn monitor_rect(h: HWND) -> Option<Rect> {
     Some(Rect::new(m.left, m.top, m.right, m.bottom))
 }
 
-/// The windows of the FreeRDP process `pid` that may be its session window.
-pub fn session_candidates(pid: u32) -> Vec<Candidate> {
+/// The windows of the FreeRDP process `pid`; `titled` when the title is the session's
+/// ([`super::is_session_title`]).
+pub fn session_candidates(pid: u32, title: &str) -> Vec<Candidate> {
     windows_of(pid)
         .into_iter()
         .filter_map(|h| {
@@ -100,8 +101,7 @@ pub fn session_candidates(pid: u32) -> Vec<Candidate> {
             let minimized = unsafe { IsIconic(h) }.as_bool();
             let client = if minimized { Rect::default() } else { client_rect(h)? };
             let fullscreen = !minimized && monitor_rect(h).is_some_and(|m| m == client);
-            let session_title: Vec<u16> = super::SESSION_TITLE.encode_utf16().collect();
-            let titled = title_of(h).starts_with(&session_title);
+            let titled = super::is_session_title(&String::from_utf16_lossy(&title_of(h)), title);
             Some(Candidate { hwnd: number(h), client, minimized, fullscreen, titled })
         })
         .collect()

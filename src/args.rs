@@ -32,6 +32,54 @@ pub fn server(profile: &Profile) -> String {
     }
 }
 
+/// Name (lowercase, without `/`, `+` or `-`) and value of an argument (`/name:value`).
+fn name_value(arg: &str) -> (String, Option<&str>) {
+    let rest = arg.trim().trim_start_matches(['/', '+', '-']);
+    match rest.split_once(':') {
+        Some((name, value)) => (name.to_lowercase(), Some(value)),
+        None => (rest.to_lowercase(), None),
+    }
+}
+
+/// The title of the session window: the `/t:` (`/title:`) of the extra arguments, or the start
+/// of the SDL client's own `FreeRDP: <host>` ([`crate::platform::SESSION_TITLE`]); see
+/// [`crate::platform::is_session_title`].
+pub fn window_title(profile: &Profile) -> String {
+    profile
+        .extra_args
+        .iter()
+        .rev()
+        .find_map(|arg| match name_value(arg) {
+            (name, Some(value)) if (name == "t" || name == "title") && !value.trim().is_empty() => {
+                Some(value.to_owned())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| crate::platform::SESSION_TITLE.to_owned())
+}
+
+/// Where Fenestra checks, before FreeRDP starts, that the computer answers: host and port of
+/// `/v:`, or the port of a `/port:` in the extra arguments (it comes after Fenestra's `/v:` and
+/// wins). `None` when the extra arguments route the connection through a gateway or proxy, to a
+/// Hyper-V console (`/vmconnect`) or to another computer (`/v:`), or name a port FreeRDP would
+/// not take: then FreeRDP itself finds out.
+pub fn reach(profile: &Profile) -> Option<(String, u16)> {
+    let mut port = profile.port();
+    for arg in &profile.extra_args {
+        let (name, value) = name_value(arg);
+        if name == "g"
+            || name.starts_with("gateway")
+            || ["gw", "gt", "gu", "gd", "gp", "gat", "proxy", "vmconnect", "v"].contains(&name.as_str())
+        {
+            return None;
+        }
+        if name == "port" {
+            port = value.and_then(|v| v.trim().parse::<u16>().ok()).filter(|p| *p != 0)?;
+        }
+    }
+    Some((profile.host.trim().to_owned(), port))
+}
+
 /// The FreeRDP arguments of `profile`, without the password.
 pub fn arguments(profile: &Profile) -> Vec<String> {
     let mut args = vec![format!("/v:{}", server(profile))];
@@ -186,6 +234,31 @@ mod tests {
             },
             ..Profile::default()
         }
+    }
+
+    #[test]
+    fn the_session_title_and_the_reachability_check_follow_the_extra_arguments() {
+        let p = Profile { host: " pc.example.internal ".into(), port: Some(3390), ..Profile::default() };
+        assert_eq!(window_title(&p), "FreeRDP:");
+        assert_eq!(reach(&p), Some(("pc.example.internal".to_owned(), 3390)));
+        let p = Profile { extra_args: vec!["/t:Arbeit".into(), "/gfx:AVC444".into()], ..p };
+        assert_eq!(window_title(&p), "Arbeit");
+        assert!(reach(&p).is_some());
+        for routed in [
+            "/gateway:g:gw.example.internal",
+            "/g:gw.example.internal",
+            "/gw:g:gw",
+            "/proxy:http://proxy:8080",
+            "/vmconnect",
+            "/v:other.example.internal",
+            "/port:x",
+        ] {
+            let p = Profile { extra_args: vec![routed.into()], ..Profile::default() };
+            assert_eq!(reach(&p), None, "{routed}");
+        }
+        // A /port: of the extra arguments comes after Fenestra's /v: and wins.
+        let p = Profile { host: "pc".into(), extra_args: vec!["/port:3391".into()], ..Profile::default() };
+        assert_eq!(reach(&p), Some(("pc".to_owned(), 3391)));
     }
 
     #[test]
