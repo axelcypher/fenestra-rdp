@@ -173,7 +173,10 @@ foreach ($path in $paths) {
         Start-Sleep -Seconds 3
     }
     if ($result.Code -ne 0) {
-        if ($RequireTimestamp) { throw "${name}: Der Zeitstempeldienst $($config.Timestamp) antwortet nicht; ohne Zeitstempel wird nicht signiert (-RequireTimestamp)." }
+        if ($RequireTimestamp) {
+            $result.Output | Write-Host
+            throw "${name}: Signieren mit Zeitstempel ($($config.Timestamp)) ist zweimal gescheitert (Exit-Code $($result.Code), Ausgabe oben); ohne Zeitstempel wird nicht signiert (-RequireTimestamp)."
+        }
         Write-Warning "${name}: Der Zeitstempeldienst $($config.Timestamp) antwortet nicht; signiere ohne Zeitstempel. Die Signatur gilt dann nur, solange das Zertifikat gilt."
         $timestamped = $false
         $result = Invoke-SignTool $signtool ($base + @($path)) $config.Password

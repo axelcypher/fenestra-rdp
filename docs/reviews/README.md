@@ -70,4 +70,9 @@ und AU1-N12 (nur die zwei Signatur-Secrets werden weitergereicht). Die Tests zu 
 und AU1-N5 stecken in den regulären Tests; die vier Review-Tests bestehen jetzt alle. Bewusst
 offen bleibt AU1-N4 zur Hälfte: `.new` wird zwischen Prüfung und Umbenennen nicht gesperrt (wer
 in den Programmordner schreiben kann, kann auch `fenestra.exe` selbst ersetzen); das Umbenennen
-wird jetzt wiederholt.
+wird jetzt wiederholt. Das Code-Review dieses Nachtrags (Schulnote 2) fand vier niedrige Punkte,
+die ebenfalls behoben sind: `docs/releasing.md` nennt die Anforderungen an das Zertifikat und die
+Zeitstempel-Pflicht für Releases, die Fehlermeldung von `sign.ps1 -RequireTimestamp` sagt, dass
+das Signieren zweimal scheiterte, und zeigt die Ausgabe, die Entscheidung im Kopf der Liste nach
+einer Installation ist als reine Funktion getestet (`ui::updates::offer`), und ein von Hand
+gestarteter Testbuild signiert nur `dev`.

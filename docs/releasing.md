@@ -32,8 +32,19 @@ im Repository; die PFX liegt auf helen unter `%USERPROFILE%\.keystores\latinum-c
 `LATINUM_SIGN_PFX_BASE64` und `LATINUM_SIGN_PASSWORD`.
 
 * Signiert wird mit `packaging/sign.ps1` (aus Castellan übernommen): signtool aus dem Windows
-  SDK, SHA-256, Zeitstempel nach RFC 3161 (ohne Antwort des Dienstes signiert es ohne und
-  warnt). Lokal reicht `.\packaging\sign.ps1 -Files target\release\fenestra.exe`.
+  SDK, SHA-256, Zeitstempel nach RFC 3161. Ein Release wird nur mit Zeitstempel signiert
+  (`-RequireTimestamp`, sonst bricht der Lauf ab); ein Testbuild signiert ohne Antwort des
+  Dienstes ohne Zeitstempel und warnt. Lokal reicht
+  `.\packaging\sign.ps1 -Files target\release\fenestra.exe`.
+* **Anforderungen an das Zertifikat** (Nutzer tragen es in `LocalMachine\Root` ein):
+  einziger Zweck Code-Signing (EKU `1.3.6.1.5.5.7.3.3`), kein CA-Recht, privater Schlüssel in
+  der PFX, nicht abgelaufen. `sign.ps1` lehnt alles andere ab. So entsteht es:
+  `New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Latinum' -KeyAlgorithm RSA
+  -KeyLength 3072 -HashAlgorithm SHA256`. Prüfen: `certutil -dump latinum-codesign.cer` zeigt
+  unter *Erweiterte Schlüsselverwendung* nur *Codesignatur* und keine *Basiseinschränkungen*
+  mit *Subjekttyp=Zertifizierungsstelle*.
+* Testbuilds signiert nur `dev`; ein von Hand gestarteter Testbuild eines anderen Branches
+  bekommt die Secrets nicht und bleibt unsigniert (Warnung).
 * Ein Release wird nur veröffentlicht, wenn die Signatur vom Zertifikat aus
   `packaging/latinum-codesign.cer` stammt; ein Testbuild ohne Secrets warnt nur.
 * Signiert wird vor Zip und Prüfsummen; das Update in Fenestra lädt also dieselbe signierte

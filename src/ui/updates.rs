@@ -46,6 +46,28 @@ pub(super) fn start(
     ))
 }
 
+/// What the header of the list offers for updates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Offer {
+    Nothing,
+    /// A new version to look at.
+    Update(String),
+    /// An installed version waits for the restart; usable once no connection runs.
+    Restart {
+        usable: bool,
+    },
+}
+
+/// The offer for the header: after an installation only the restart (no second download of the
+/// same version), else the version found.
+fn offer(restart_pending: bool, connections: bool, available: Option<&str>) -> Offer {
+    match (restart_pending, available) {
+        (true, _) => Offer::Restart { usable: !connections },
+        (false, Some(version)) => Offer::Update(version.to_owned()),
+        (false, None) => Offer::Nothing,
+    }
+}
+
 /// The label of an interval.
 fn interval_label(hours: u32) -> String {
     INTERVALS
@@ -124,16 +146,19 @@ impl App {
     /// The button in the header of the list while a new version is offered, or installed and
     /// waiting for a restart.
     pub(super) fn update_button(&mut self, ui: &mut egui::Ui) {
-        if self.restart_pending.is_some() {
-            if self.restart_button(ui, "Neu starten") {
-                self.restart_now(ui.ctx());
+        let available = self.updates.status().available.map(|r| r.version);
+        match offer(self.restart_pending.is_some(), !self.sessions.is_empty(), available.as_deref()) {
+            Offer::Nothing => {}
+            Offer::Update(version) => {
+                if kit::button(ui, &format!("Update {version}")).on_hover_text("Neue Version ansehen").clicked() {
+                    self.ask_update();
+                }
             }
-            return;
-        }
-        if let Some(release) = self.updates.status().available
-            && kit::button(ui, &format!("Update {}", release.version)).on_hover_text("Neue Version ansehen").clicked()
-        {
-            self.ask_update();
+            Offer::Restart { usable } => {
+                if restart_button(ui, usable) {
+                    self.restart_now(ui.ctx());
+                }
+            }
         }
     }
 
@@ -193,7 +218,7 @@ impl App {
                         RichText::new(format!("Version {version} ist installiert und gilt nach dem Neustart"))
                             .color(palette().accent),
                     );
-                    if self.restart_button(ui, "Neu starten") {
+                    if restart_button(ui, self.sessions.is_empty()) {
                         self.restart_now(ui.ctx());
                     }
                 }
@@ -335,16 +360,6 @@ impl App {
         }
     }
 
-    /// *Neu starten*, usable once no connection runs; whether it was clicked.
-    fn restart_button(&self, ui: &mut egui::Ui, label: &str) -> bool {
-        let can = self.sessions.is_empty();
-        ui.add_enabled_ui(can, |ui| kit::primary(ui, label))
-            .inner
-            .on_hover_text("Fenestra mit der neuen Version neu starten")
-            .on_disabled_hover_text("Erst alle Verbindungen trennen")
-            .clicked()
-    }
-
     /// Starts the installed version and closes this one.
     fn restart_now(&mut self, ctx: &egui::Context) {
         let Some((program, new)) = &self.restart_pending else { return };
@@ -365,6 +380,15 @@ impl App {
     }
 }
 
+/// *Neu starten*, usable once no connection runs; whether it was clicked.
+fn restart_button(ui: &mut egui::Ui, usable: bool) -> bool {
+    ui.add_enabled_ui(usable, |ui| kit::primary(ui, "Neu starten"))
+        .inner
+        .on_hover_text("Fenestra mit der neuen Version neu starten")
+        .on_disabled_hover_text("Erst alle Verbindungen trennen")
+        .clicked()
+}
+
 /// Starts the new program with `--updated` (it says so and removes the old file).
 fn restart(program: &Path) -> std::io::Result<()> {
     std::process::Command::new(program).arg("--updated").spawn().map(drop)
@@ -373,6 +397,16 @@ fn restart(program: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn after_an_installation_only_the_restart_is_offered() {
+        assert_eq!(offer(false, false, None), Offer::Nothing);
+        assert_eq!(offer(false, true, Some("0.2.0")), Offer::Update("0.2.0".into()));
+        // Installed: no second download of the same version, the restart waits for the connections.
+        assert_eq!(offer(true, true, Some("0.2.0")), Offer::Restart { usable: false });
+        assert_eq!(offer(true, false, Some("0.2.0")), Offer::Restart { usable: true });
+        assert_eq!(offer(true, false, None), Offer::Restart { usable: true });
+    }
 
     #[test]
     fn intervals_have_words() {
