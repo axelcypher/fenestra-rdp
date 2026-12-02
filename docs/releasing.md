@@ -22,6 +22,36 @@ Die Version bleibt, nur die Build-Nummer wächst. Der Testbuild bleibt 14 Tage a
 liegt, wenn der Lauf auf helen war, im Buildordner (`vars.TESTBUILD_DIR`, Standard
 `F:\Repositories\Builds`). Veröffentlicht wird nichts.
 
+## Signieren
+
+`fenestra.exe` wird in `package.yml` mit dem **Latinum-Zertifikat** signiert, demselben für
+alle Latinum-Apps: selbst ausgestellt (`CN=Latinum`, Code-Signing, SHA-256), kostenlos. Der
+öffentliche Teil liegt als [`packaging/latinum-codesign.cer`](../packaging/latinum-codesign.cer)
+im Repository; die PFX liegt auf helen unter `%USERPROFILE%\.keystores\latinum-codesign.pfx`
+(Passwort in `latinum-codesign.properties` daneben) und als Repository-Secrets
+`LATINUM_SIGN_PFX_BASE64` und `LATINUM_SIGN_PASSWORD`.
+
+* Signiert wird mit `packaging/sign.ps1` (aus Castellan übernommen): signtool aus dem Windows
+  SDK, SHA-256, Zeitstempel nach RFC 3161. Ein Release wird nur mit Zeitstempel signiert
+  (`-RequireTimestamp`, sonst bricht der Lauf ab); ein Testbuild signiert ohne Antwort des
+  Dienstes ohne Zeitstempel und warnt. Lokal reicht
+  `.\packaging\sign.ps1 -Files target\release\fenestra.exe`.
+* **Anforderungen an das Zertifikat** (Nutzer tragen es in `LocalMachine\Root` ein):
+  einziger Zweck Code-Signing (EKU `1.3.6.1.5.5.7.3.3`), kein CA-Recht, privater Schlüssel in
+  der PFX, nicht abgelaufen. `sign.ps1` lehnt alles andere ab. So entsteht es:
+  `New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=Latinum' -KeyAlgorithm RSA
+  -KeyLength 3072 -HashAlgorithm SHA256`. Prüfen: `certutil -dump latinum-codesign.cer` zeigt
+  unter *Erweiterte Schlüsselverwendung* nur *Codesignatur* und keine *Basiseinschränkungen*
+  mit *Subjekttyp=Zertifizierungsstelle*.
+* Testbuilds signiert nur `dev`; ein von Hand gestarteter Testbuild eines anderen Branches
+  bekommt die Secrets nicht und bleibt unsigniert (Warnung).
+* Ein Release wird nur veröffentlicht, wenn die Signatur vom Zertifikat aus
+  `packaging/latinum-codesign.cer` stammt; ein Testbuild ohne Secrets warnt nur.
+* Signiert wird vor Zip und Prüfsummen; das Update in Fenestra lädt also dieselbe signierte
+  Datei. Das Zip enthält zusätzlich `latinum-codesign.cer` für den Vertrauensschritt.
+* Ein neues Zertifikat: PFX und Secrets in allen fünf Repositorys tauschen und die `.cer` hier
+  ersetzen. Wer dem alten vertraut hat, braucht einmal den Admin-Befehl aus dem README.
+
 ## Wann ein Release fällig ist
 
 Claude entscheidet nach dieser Regel, ohne den Auftraggeber zu fragen (wie bei Tessera).
@@ -60,3 +90,6 @@ Meldung des Testbuilds sind 48 Stunden ohne Einwand vergangen.
    das letzte Tag und noch nicht vergeben ist und dass `CHANGELOG.md` ihren Abschnitt hat.
 3. Nach grüner CI als Merge-Commit mergen. Der Workflow `release.yml` baut das Zip, setzt das
    Tag `vX.Y.Z` und veröffentlicht das GitHub-Release mit dem Abschnitt aus `CHANGELOG.md`.
+   Zum Release gehören `Fenestra-X.Y.Z-windows-x64.zip`, `Fenestra-X.Y.Z-windows-x64.exe` und
+   `SHA256SUMS.txt` mit den Prüfsummen beider Dateien. Das Update in Fenestra sucht genau diese
+   Namen; ein Release ohne die `.exe` oder ihre Prüfsumme wird nicht angeboten.

@@ -217,7 +217,8 @@ pub struct Launch {
     pub payload: Payload,
     /// Host and port checked before FreeRDP starts; `None` skips the check (gateway, proxy).
     pub reach: Option<(String, u16)>,
-    /// How the title of the session window starts ([`crate::args::window_title`]).
+    /// The title of the session window ([`crate::args::window_title`]): FreeRDP's own title only
+    /// has to start with it, a `/t:` of the profile must match exactly.
     pub title: String,
 }
 

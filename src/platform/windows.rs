@@ -9,14 +9,15 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, SendInput,
+    GetDoubleClickTime, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_SCANCODE, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HWND_TOPMOST, InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, MB_ICONERROR,
-    MB_OK, MessageBoxW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, WM_CLOSE, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    MB_OK, MessageBoxW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
+    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
 
@@ -298,4 +299,31 @@ pub fn error_box(title: &str, text: &str) {
     unsafe {
         let _ = MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR);
     }
+}
+
+/// Opens a release page of Fenestra in the default browser; any other address is ignored
+/// ([`crate::update::is_release_page`]).
+pub fn open_url(url: &str) {
+    if !crate::update::is_release_page(url) {
+        return;
+    }
+    let url = windows::core::HSTRING::from(url);
+    // SAFETY: the strings live until the call returns; no owner window, no parameters.
+    unsafe {
+        let _ = windows::Win32::UI::Shell::ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            &url,
+            windows::core::PCWSTR::null(),
+            windows::core::PCWSTR::null(),
+            SW_SHOWNORMAL,
+        );
+    }
+}
+
+/// How long a double click may take, in seconds, as set in Windows (500 ms by default).
+pub fn double_click_time() -> Option<f64> {
+    // SAFETY: GetDoubleClickTime takes no arguments and only reads a setting of the user.
+    let ms = unsafe { GetDoubleClickTime() };
+    (ms > 0).then(|| f64::from(ms) / 1000.0)
 }

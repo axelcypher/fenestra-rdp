@@ -16,8 +16,9 @@ Linux geprüft.
 | `monitors` | Liest die Ausgabe von `/list:monitor`. |
 | `exit_code` | Beschreibt FreeRDPs Exitcodes in Klartext (aus `client/SDL/SDL3/sdl_utils.hpp`). |
 | `session` | Startet FreeRDP und überwacht eine Verbindung in einem eigenen Thread (Wächter). |
-| `platform` | Die Fensteraufrufe von Win32 (Sitzungsfenster finden, Toolbar platzieren, Tastenkürzel senden); unter Linux leere Stellvertreter. |
-| `ui` | Hauptfenster (Liste, Einstellungen, Import, Allgemein, Dialoge), Toolbar, Design (`theme`, `kit`). |
+| `update` | Updates von GitHub (siehe „Updates“): Versionen und Releases (`mod.rs`), Anfragen und Token (`http`), Austausch des Programms (`replace`), Zeitplan und Zustand im eigenen Thread (`updater`). Ohne Fenster und ohne Netz testbar. |
+| `platform` | Die Fensteraufrufe von Win32 (Sitzungsfenster finden, Toolbar platzieren, Tastenkürzel senden, Release-Seite öffnen) und der HTTP-Client für Updates (WinHTTP, `http.rs`); unter Linux leere Stellvertreter. |
+| `ui` | Hauptfenster (Liste, Einstellungen, Import, Allgemein, Dialoge), Toolbar, Updates (`updates`), Design (`theme`, `kit`). |
 
 ## Verbinden
 
@@ -30,8 +31,10 @@ Linux geprüft.
    ab). Antwortet er nicht, endet die Verbindung mit einer klaren Meldung (unbekannter Name,
    abgelehnt, keine Antwort), und FreeRDP startet gar nicht. Ein `/port:` in den weiteren
    Argumenten gilt für die Prüfung; ausgelassen wird sie, wenn die weiteren Argumente ein
-   Gateway, einen Proxy, `/vmconnect` oder ein eigenes `/v:` nennen (`args::reach`). Danach startet er FreeRDP mit genau einem Argument, `/args-from:stdin`, und
-   schreibt die Argumente zeilenweise in die Standardeingabe; das Passwort steht dort als
+   Gateway, einen Proxy, `/vmconnect`, ein eigenes `/v:` oder einen ungültigen `/port:` nennen
+   (`args::reach`); dann merkt FreeRDP selbst, ob der Rechner antwortet. Danach startet der
+   Wächter FreeRDP mit genau einem Argument, `/args-from:stdin`, und schreibt die Argumente
+   zeilenweise in die Standardeingabe; das Passwort steht dort als
    `/p:` hinter Benutzer und Domäne. Danach wird die Standardeingabe geschlossen. Das Passwort
    erscheint so nie in einer Befehlszeile, die andere Prozesse lesen können.
 3. Die Zeilen entstehen in einer Funktion (`Payload`), die das Passwort erst beim Start aus der
@@ -43,18 +46,18 @@ Linux geprüft.
 
 ## Wächter und Toolbar
 
-Der Wächter (`session::Watcher`) läuft alle 150 ms: Er wartet auf das Ende des Prozesses, sucht
-das Sitzungsfenster, führt die Wünsche der Toolbar aus und legt die Toolbar oben mittig über die
-Sitzung. Sitzungsfenster ist nur ein Fenster des Prozesses mit dem Titel der Sitzung
-(beginnt mit `FreeRDP: `, oder genau der `/t:` aus den weiteren Argumenten,
-`args::window_title`, `platform::is_session_title`); bei mehreren das größte. Der SDL-Client öffnet es erst, wenn die Verbindung steht (`postConnect`).
-Seine Dialoge (Verbinden, Fehler, Zertifikat) haben andere Titel und zählen nie, auch wenn sie
-auf einem skalierten Bildschirm groß sind; bis zum Sitzungsfenster gilt die Verbindung als
-*verbindet*. Erst dann minimiert Fenestra das Hauptfenster (*Nach dem Verbinden minimieren*,
-`Event::Connected`), damit eine fehlschlagende Verbindung es nicht versteckt. Die Toolbar wird
-versteckt, wenn die Sitzung nicht im Vordergrund oder minimiert ist, und jede Sekunde wieder
-nach oben geholt. Trennen schickt `WM_CLOSE` (FreeRDP trennt
-sauber); nach 5 Sekunden ohne Ende wird der Prozess beendet.
+Der Wächter (`session::Watcher`) läuft alle 150 ms: Er wartet auf das Ende des Prozesses, sucht das
+Sitzungsfenster, führt die Wünsche der Toolbar aus und legt die Toolbar oben mittig über die
+Sitzung. Sitzungsfenster ist nur ein Fenster des Prozesses mit dem Titel der Sitzung (beginnt mit
+`FreeRDP: `, oder genau der `/t:` aus den weiteren Argumenten, `args::window_title`,
+`platform::is_session_title`); bei mehreren das größte. Der SDL-Client öffnet es erst, wenn die
+Verbindung steht (`postConnect`). Seine Dialoge (Verbinden, Fehler, Zertifikat) haben andere Titel
+und zählen nie, auch wenn sie auf einem skalierten Bildschirm groß sind; bis zum Sitzungsfenster
+gilt die Verbindung als *verbindet*. Erst dann minimiert Fenestra das Hauptfenster (*Nach dem
+Verbinden minimieren*, `Event::Connected`), damit eine fehlschlagende Verbindung es nicht versteckt.
+Die Toolbar wird versteckt, wenn die Sitzung nicht im Vordergrund oder minimiert ist, und jede
+Sekunde wieder nach oben geholt. Trennen schickt `WM_CLOSE` (FreeRDP trennt sauber); nach 5 Sekunden
+ohne Ende wird der Prozess beendet.
 
 Die Toolbar ist ein eigenes egui-Fenster (deferred viewport), damit sie auch gezeichnet wird,
 während das Hauptfenster minimiert ist. Sie sucht ihr eigenes Fenster im UI-Thread an ihrem
@@ -68,6 +71,38 @@ Nachrichtenschleife (`ShowWindowAsync`, `SWP_ASYNCWINDOWPOS`, Titel über
 `InternalGetWindowText`). Sonst könnte der UI-Thread, der beim Zeichnen der Toolbar die Sperre
 braucht, und der Wächter, der auf eine Antwort des UI-Threads wartet, einander blockieren. Vollbild und Fangen sendet sie als FreeRDPs Tastenkürzel (rechte
 Umschalttaste + Enter bzw. G, Scancodes) an das Sitzungsfenster.
+
+## Updates
+
+Nach dem Latinum-Konzept für Auto-Updates. Der Updater (`update::updater::Updater`) läuft in
+einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befehle über
+`Handle` (prüfen, Einstellungen, installieren, Ankündigung gesehen).
+
+* **Wann:** 60 Sekunden nach dem Start, dann im eingestellten Abstand (`[update]` in der
+  Konfiguration, 1–720 Stunden, Standard 6). Nach einem Fehler erneut nach 5 Minuten, dann
+  doppelt so lange, höchstens bis zum normalen Abstand. Letzte Prüfung, ETag und gefundene
+  Version stehen in `%APPDATA%\Fenestra\update.json`; eine Version wird nur einmal angekündigt.
+* **Woher:** `GET /repos/axelcypher/fenestra-rdp/releases` mit dem Lese-Token aus der
+  Anmeldeinformationsverwaltung (`latinum/github/releases`, legt Castellan an; UTF-16 oder
+  UTF-8). Das Token geht nur an `api.github.com`. Angeboten wird die höchste Version des Kanals
+  (Releases oder auch Vorabversionen), ohne Entwürfe und nur mit beiden Dateien
+  (`Fenestra-<v>-windows-x64.exe`, `SHA256SUMS.txt`) unter der Adresse dieses Tags.
+* **Laden erst nach Bestätigung:** Die Dateien kommen über die API-Adresse des Assets
+  (`Accept: application/octet-stream`). Weiterleitungen folgt Fenestra selbst und nur zu
+  GitHubs Speicher (`objects`, `release-assets` und `github-releases.githubusercontent.com`,
+  HTTPS, Port 443) und dann ohne Token. Geprüft wird, bevor etwas auf die Platte kommt: SHA-256
+  aus `SHA256SUMS.txt`, die Größe genau wie im Release angegeben (1 Byte bis 128 MiB) und die
+  Grenzen für die Liste (4 MiB) und die Prüfsummen (64 KiB).
+* **Austausch:** `fenestra.exe.new` schreiben und erneut prüfen, `fenestra.exe` →
+  `fenestra.exe.old`, `.new` → `fenestra.exe` (bei einem Fehler zurück). Dann startet die neue
+  Version mit `--updated` und entfernt `.old`. Läuft gerade eine Verbindung, wartet *Neu
+  starten*, bis sie getrennt ist (sonst gilt die neue Version ab dem nächsten Start). Ein
+  Umbenennen, das scheitert (Virenscanner), wird bis zu fünfmal in einer Sekunde wiederholt.
+  Ohne Schreibrecht im Ordner verweist Fenestra auf die Release-Seite.
+* **ETag** gilt nur für denselben Kanal und dieselbe laufende Version: Eine ältere Kopie mit
+  derselben `update.json` fragt ohne und bekommt die ganze Liste.
+* **Ohne Token** (Repository privat) meldet Fenestra, wo der Eintrag hingehört, und zeigt den
+  `cmdkey`-Befehl ohne Wert; Fehler von GitHub (401, 403, 404, 429) erklären sich im Klartext.
 
 ## Entscheidungen und Annahmen
 
@@ -107,5 +142,16 @@ Umschalttaste + Enter bzw. G, Scancodes) an das Sitzungsfenster.
 * **Statustext des Passworts** in den Einstellungen (`Editor::password_status`) folgt
   `PasswordChange::plan` und ist dagegen getestet; *Entfernen* gibt es nur für bestehende
   Profile, *Behalten* nimmt es zurück.
+* **Updates ersetzen das Programm selbst**, statt wie im Latinum-Konzept den Installer zu
+  starten: Fenestra hat keinen Installer, nur ein Zip. Dateien, die Fenestra selbst lädt, tragen
+  keine Markierung „aus dem Internet“; Windows fragt deshalb beim Neustart nicht nach.
+  Debug-Builds und Linux installieren nichts (nur prüfen und anzeigen).
+* **Einstellung als Optionsknöpfe** (Aus, Releases, auch Vorabversionen) mit Abstand darunter,
+  statt der drei Karten aus dem Konzept: Die Seite *Allgemein* besteht aus Zeilen in Karten wie
+  bei Tessera; drei Karten für eine Wahl passten nicht dazu.
+* **Nach einer Installation während einer Verbindung** bleibt *Neu starten* im Kopf der Liste
+  und unter *Allgemein*, nutzbar, sobald alle Verbindungen getrennt sind.
+* **WinHTTP statt einer HTTP-Bibliothek**: TLS und Proxy von Windows, keine weitere
+  Abhängigkeit. Weiterleitungen sind abgeschaltet, damit das Token nie mitreist.
 * **Warnung nach dem Speichern** (ein alter Eintrag ließ sich nicht entfernen): Beim Verbinden
   bleibt sie stehen, und das Hauptfenster wird dann nicht minimiert, damit sie zu sehen ist.

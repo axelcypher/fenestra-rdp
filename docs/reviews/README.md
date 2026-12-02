@@ -28,6 +28,7 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 | Erstfassung (PR #1) | 2 | 8.6 | bestanden | [initial-attempt-2.md](initial-attempt-2.md) |
 | Knöpfe der Liste, Status beim Verbinden (PR #2) | 1 | 8.2 | nicht bestanden | [fix-list-connect-attempt-1.md](fix-list-connect-attempt-1.md) |
 | Knöpfe der Liste, Status beim Verbinden (PR #2) | 2 | 8.8 | bestanden | [fix-list-connect-attempt-2.md](fix-list-connect-attempt-2.md) |
+| Auto-Update und Signieren (PR #3) | 1 | 8.7 | bestanden | [auto-update-attempt-1.md](auto-update-attempt-1.md) |
 
 ## Offene Punkte
 
@@ -43,14 +44,35 @@ neu einzutragen ist, die Warnung nach dem Speichern bleibt sichtbar (Fenster wir
 minimiert), und der Statustext des Passworts ist gegen den Plan getestet. Die Tests beider
 Reviews stecken in den regulären Tests. Keine Punkte offen.
 
-Knöpfe der Liste und Status beim Verbinden (PR #2): bestanden mit 8.8 in Versuch 2 (Versuch 1:
-8.2). Offen sind zwei niedrige Befunde, die der nächste PR (Auto-Update) mitnimmt: FR2-N1 (ein
-Dreifachklick oder ein langsamer Doppelklick zwischen 0.3 und 0.5 s auf „Verbinden“ trennt
-gleich wieder) und FR2-N2 (Kleinigkeiten in Kommentaren und `docs/architecture.md`). Die Tests
-aus Versuch 2 liegen unter `review-tests/`. Behoben für Versuch 2: FR1-M1 (der zweite Klick eines Doppelklicks auf „Verbinden“ trennt nicht,
-`kit::single_click`), FR1-M2 (die Labels der Karte sind nicht auswählbar, ein Doppelklick auf
+Knöpfe der Liste und Status beim Verbinden (PR #2): bestanden mit 8.8 in Versuch 2. Behoben für
+Versuch 2 (Versuch 1: 8.2): FR1-M1 (der zweite Klick eines Doppelklicks auf „Verbinden“ trennt
+nicht, `kit::single_click`), FR1-M2 (die Labels der Karte sind nicht auswählbar, ein Doppelklick auf
 den Namen verbindet), FR1-N1 (*Neu verbinden* prüft den Rechner erneut; der Beenden-Dialog nennt
-Verbindungen in der Prüfung), FR1-N2 (`/port:` gilt für die Prüfung, ein eigenes `/v:` lässt
-sie aus, ein eigener `/t:` muss genau passen) und FR1-N3 (Doku). Der Test für den Abbruch
-während der Prüfung steckt in den regulären Tests, die Doppelklick-Fälle sind als Tests in
-`ui::kit` nachgebaut.
+Verbindungen in der Prüfung), FR1-N2 (`/port:` gilt für die Prüfung, ein eigenes `/v:` lässt sie
+aus, ein eigener `/t:` muss genau passen) und FR1-N3 (Doku). Die zwei niedrigen Befunde aus Versuch
+2 sind im PR des Auto-Updates (#3) behoben: FR2-N1 (ein Dreifachklick oder ein langsamer Doppelklick
+auf „Verbinden“ trennt nicht mehr gleich wieder: `kit::single_click` verwirft auch Dreifachklicks,
+die Doppelklickzeit kommt aus Windows, `platform::double_click_time`; beide Fälle stehen in den
+Tests von `ui::kit`) und FR2-N2 (Kommentare zu `Launch::title` und `args::reach`, Umbrüche und der
+ungültige `/port:` in `docs/architecture.md`). Die Tests aus Versuch 2 bauen Code nach, den die
+regulären Tests abdecken; sie bleiben unter `review-tests/`. Keine Punkte offen.
+
+Auto-Update und Signieren (PR #3): bestanden mit 8.7 in Versuch 1 (geprüft auf `fbae948`). Die
+niedrigen Befunde sind danach mitgenommen worden: AU1-N1 (ETag nur für dieselbe laufende
+Version), AU1-N2 (Tag genau `v<version>`), AU1-N3 (*Neu starten* nach einer Installation während
+einer Verbindung), AU1-N5 (Größe genau wie im Release, 1 Byte bis 128 MiB), AU1-N6 (Kopfzeilen
+mit Token in einem gelöschten Puffer ohne Kopien), AU1-N7 (ungenutzte Konstante mit falschem
+Vault-Pfad entfernt), AU1-N8 (schon in `fbae948`), AU1-N9 (Dezimalkomma, Optionsknöpfe in der
+Doku begründet, Speicher-Hosts genannt, Umbrüche), AU1-N10 (`sign.ps1` nimmt nur ein Zertifikat
+mit einzigem Zweck Code-Signing und ohne CA-Recht; das README sagt, was der Vertrauensschritt
+erlaubt und wie man ihn zurücknimmt), AU1-N11 (ein Release wird nur mit Zeitstempel signiert)
+und AU1-N12 (nur die zwei Signatur-Secrets werden weitergereicht). Die Tests zu AU1-N1, AU1-N2
+und AU1-N5 stecken in den regulären Tests; die vier Review-Tests bestehen jetzt alle. Bewusst
+offen bleibt AU1-N4 zur Hälfte: `.new` wird zwischen Prüfung und Umbenennen nicht gesperrt (wer
+in den Programmordner schreiben kann, kann auch `fenestra.exe` selbst ersetzen); das Umbenennen
+wird jetzt wiederholt. Das Code-Review dieses Nachtrags (Schulnote 2) fand vier niedrige Punkte,
+die ebenfalls behoben sind: `docs/releasing.md` nennt die Anforderungen an das Zertifikat und die
+Zeitstempel-Pflicht für Releases, die Fehlermeldung von `sign.ps1 -RequireTimestamp` sagt, dass
+das Signieren zweimal scheiterte, und zeigt die Ausgabe, die Entscheidung im Kopf der Liste nach
+einer Installation ist als reine Funktion getestet (`ui::updates::offer`), und ein von Hand
+gestarteter Testbuild signiert nur `dev`.

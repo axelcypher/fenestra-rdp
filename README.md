@@ -36,6 +36,29 @@ bzw. + G). Wer diese Kürzel in `sdl-freerdp.json` geändert hat, nutzt dafür d
 
 Pro Verbindung einstellbar: Toolbar automatisch ausblenden, immer zeigen oder aus.
 
+## Signatur
+
+`fenestra.exe` ist mit dem Latinum-Zertifikat signiert, einem selbst ausgestellten Zertifikat
+für alle Latinum-Apps. Damit Windows den Herausgeber „Latinum“ kennt und nicht mehr nach einem
+unbekannten Herausgeber fragt, vertraut man ihm einmal, in einer PowerShell **als
+Administrator** im entpackten Ordner (dort liegt `latinum-codesign.cer`):
+
+```powershell
+Import-Certificate -FilePath .\latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\Root
+Import-Certificate -FilePath .\latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
+```
+
+Was das erlaubt: Der PC vertraut danach Programmen, die mit diesem Zertifikat signiert sind. Es
+taugt nur zum Signieren von Programmen (einziger Zweck Code-Signing, kein CA-Zertifikat, das
+Zertifikate für Webseiten ausstellen könnte; `packaging/sign.ps1` signiert mit keinem anderen).
+Wer den privaten Schlüssel hätte, könnte Programme signieren, denen dieser PC vertraut; er liegt
+deshalb nur auf helen und als Secret der Latinum-Repositorys. Rückgängig: das Zertifikat
+„Latinum“ in `certlm.msc` unter *Vertrauenswürdige Stammzertifizierungsstellen* und
+*Vertrauenswürdige Herausgeber* löschen.
+
+SmartScreen kann eine aus dem Browser geladene Datei trotzdem noch einmal anhalten, weil es nur
+gekaufte Zertifikate mit Ruf kennt; Updates, die Fenestra selbst lädt, betrifft das nicht.
+
 ## Verknüpfung auf dem Desktop
 
 `fenestra.exe --connect "Arbeitsplatz"` verbindet sofort; endet die Verbindung normal, schließt
@@ -51,12 +74,33 @@ sich Fenestra wieder. Die fertige Zeile steht in den Einstellungen der Verbindun
   Passwort entfernt Fenestra beim Speichern, wenn keine andere Verbindung es nutzt.
 * Meldet der Server eine falsche Anmeldung, bietet Fenestra *Passwort ändern* an.
 
+## Updates
+
+Fenestra fragt GitHub alle 6 Stunden nach einer neuen Version (einstellbar unter *Allgemein*:
+aus, nur Releases oder auch Vorabversionen; Abstand von stündlich bis wöchentlich). Eine neue
+Version wird einmal oben in der Liste angekündigt und bleibt danach als Knopf *Update X.Y.Z*
+im Kopf der Liste. Geladen wird erst, wenn du bestätigst: Fenestra prüft die Prüfsumme,
+ersetzt `fenestra.exe` und startet neu (dafür müssen alle Verbindungen getrennt sein).
+
+Das Repository ist privat. Fenestra braucht deshalb das Lese-Token
+`latinum/github/releases` in der Anmeldeinformationsverwaltung; Castellan legt es an. Von Hand
+(fragt nach dem Token, es landet nicht in der Befehlszeile):
+
+```bat
+cmdkey /generic:latinum/github/releases /user:latinum /pass
+```
+
 ## Konfiguration
 
 `%APPDATA%\Fenestra\config.toml`, von Fenestra geschrieben und von Hand lesbar:
 
 ```toml
 minimize-on-connect = true
+
+[update]
+enabled = true
+channel = "stable"         # oder "prerelease"
+interval-hours = 6
 
 [[profiles]]
 name = "Arbeitsplatz"

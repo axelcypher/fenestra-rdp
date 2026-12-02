@@ -27,13 +27,45 @@ pub struct Config {
     pub freerdp: Option<PathBuf>,
     /// Whether the main window is minimized while a connection is open.
     pub minimize_on_connect: bool,
+    /// Automatic updates (`[update]`).
+    pub update: UpdateSettings,
     /// The connections, in the order they are listed.
     pub profiles: Vec<Profile>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { freerdp: None, minimize_on_connect: true, profiles: Vec::new() }
+        Self { freerdp: None, minimize_on_connect: true, update: UpdateSettings::default(), profiles: Vec::new() }
+    }
+}
+
+/// Which releases the updater offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpdateChannel {
+    /// Releases only.
+    #[default]
+    Stable,
+    /// Releases and prereleases (`0.3.0-rc.1`). Test builds are never offered.
+    Prerelease,
+}
+
+/// `[update]`: Fenestra looks for a new release on GitHub shortly after the start and then every
+/// `interval-hours` (see [`crate::update`]). Nothing is downloaded before you confirm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+pub struct UpdateSettings {
+    /// Look automatically; *Jetzt prüfen* works also when this is off.
+    pub enabled: bool,
+    /// Which releases are offered.
+    pub channel: UpdateChannel,
+    /// Hours between two checks (1 to 720; other values are clamped).
+    pub interval_hours: u32,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self { enabled: true, channel: UpdateChannel::Stable, interval_hours: 6 }
     }
 }
 
@@ -380,6 +412,7 @@ mod tests {
         Config {
             freerdp: Some(PathBuf::from(r"F:\Tools\FreeRDP\freerdp-sdl3.exe")),
             minimize_on_connect: false,
+            update: UpdateSettings { enabled: false, channel: UpdateChannel::Prerelease, interval_hours: 24 },
             profiles: vec![Profile {
                 name: "Arbeit".into(),
                 host: "pc.example.internal".into(),
@@ -414,6 +447,7 @@ mod tests {
     fn missing_keys_take_their_defaults() {
         let config = Config::parse("[[profiles]]\nname = \"a\"\nhost = \"h\"\n").unwrap();
         assert!(config.minimize_on_connect);
+        assert_eq!(config.update, UpdateSettings::default());
         let p = &config.profiles[0];
         assert_eq!(p.password, PasswordMode::Stored);
         assert_eq!(p.display.mode, DisplayMode::Fullscreen);
@@ -424,7 +458,9 @@ mod tests {
     #[test]
     fn keys_are_written_with_hyphens_like_in_tessera() {
         let text = sample().to_toml().unwrap();
-        for key in ["minimize-on-connect", "extra-args", "dynamic-resolution", "smart-sizing", "home-drive"] {
+        for key in
+            ["minimize-on-connect", "extra-args", "dynamic-resolution", "smart-sizing", "home-drive", "interval-hours"]
+        {
             assert!(text.contains(key), "{key} missing in:\n{text}");
         }
         assert!(!text.contains("extra_args"));

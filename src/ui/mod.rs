@@ -1,10 +1,11 @@
 //! The main window: the list of connections, the settings of one connection, the import of a
-//! `.bat` line and the general settings; and the toolbars of the running sessions.
+//! `.bat` line and the general settings; the toolbars of the running sessions; and updates.
 
 mod editor;
 mod kit;
 pub mod theme;
 pub mod toolbar;
+mod updates;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,6 +38,8 @@ pub fn version() -> String {
 pub struct Options {
     /// `--connect <name>`: connect at once; Fenestra ends when that connection ends normally.
     pub connect: Option<String>,
+    /// `--updated`: started by the update of the previous version.
+    pub updated: bool,
     /// Arguments Fenestra does not know.
     pub unknown: Vec<String>,
 }
@@ -49,6 +52,8 @@ impl Options {
         while let Some(arg) = args.next() {
             if let Some(name) = arg.strip_prefix("--connect=") {
                 options.connect = Some(name.to_owned());
+            } else if arg == "--updated" {
+                options.updated = true;
             } else if arg == "--connect" || arg == "-c" {
                 match args.next() {
                     Some(name) => options.connect = Some(name),
@@ -196,6 +201,12 @@ struct App {
     minimized_by_us: Arc<AtomicBool>,
     has_icons: bool,
     dark: Option<bool>,
+    /// The updater in the background.
+    updates: crate::update::updater::Handle,
+    /// The confirmation dialog of an update is open.
+    update_dialog: bool,
+    /// An update is installed (program and version) and waits for the restart.
+    restart_pending: Option<(PathBuf, String)>,
 }
 
 impl std::fmt::Debug for App {
@@ -212,6 +223,9 @@ fn toolbar_id(id: u64) -> ViewportId {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
         theme::install(&cc.egui_ctx);
+        if let Some(delay) = platform::double_click_time() {
+            cc.egui_ctx.options_mut(|o| o.input_options.max_double_click_delay = delay);
+        }
         let has_icons = theme::install_fonts(&cc.egui_ctx, &theme::windows_font_dir());
         let main_window = main_window_handle(cc);
         let config_path = crate::config::config_path();
@@ -221,12 +235,17 @@ impl App {
             None => (Config::default(), Stamp::default(), Some("Der Ordner %APPDATA% ist unbekannt.".to_owned())),
         };
         let program = freerdp::find(config.freerdp.as_deref());
+        let store = credentials::system_store();
+        let updates = updates::start(config.update.clone(), store.clone(), config_path.as_deref(), &cc.egui_ctx);
+        if let Ok(exe) = std::env::current_exe() {
+            crate::update::replace::clean_up_later(exe);
+        }
         let mut app = Self {
             config,
             config_path,
             config_error,
             config_stamp,
-            store: credentials::system_store(),
+            store,
             program,
             program_check: Arc::new(Mutex::new(None)),
             monitors: Arc::new(Mutex::new(MonitorList::Unknown)),
@@ -248,6 +267,9 @@ impl App {
             minimized_by_us: Arc::new(AtomicBool::new(false)),
             has_icons,
             dark: None,
+            updates,
+            update_dialog: false,
+            restart_pending: None,
         };
         app.check_program(&cc.egui_ctx);
         if !options.unknown.is_empty() {
@@ -255,6 +277,11 @@ impl App {
                 "Unbekannte Argumente: {}. Fenestra kennt nur --connect \"Name\".",
                 options.unknown.join(" ")
             )));
+        } else if options.updated {
+            app.notice = Some(Notice {
+                tone: Tone::Ok,
+                ..Notice::error(format!("Fenestra ist jetzt auf Version {}.", version()))
+            });
         }
         if let Some(name) = options.connect {
             app.exit_after = true;
@@ -625,6 +652,7 @@ impl App {
                 {
                     action = Some(ListAction::General);
                 }
+                self.update_button(ui);
                 ui.add_enabled_ui(editable, |ui| {
                     if kit::button(ui, "Aus .bat importieren").clicked() {
                         action = Some(ListAction::Import);
@@ -645,6 +673,7 @@ impl App {
             ui.add_space(6.0);
         }
         self.program_notice(ui);
+        self.update_notice(ui);
         if let Some(n) = self.notice.clone() {
             let mut close = false;
             kit::notice(ui, n.tone, |ui| {
@@ -849,23 +878,32 @@ impl App {
         });
         let mut changed = false;
         let mut minimize = self.config.minimize_on_connect;
+        let mut update = self.config.update.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(theme::CONTENT_MAX_WIDTH));
             changed |= self.general_sections(ui, path, &mut minimize);
+            ui.add_space(theme::GROUP_GAP);
+            changed |= self.update_section(ui, &mut update);
         });
         if changed || done {
             let configured = (!path.trim().is_empty()).then(|| PathBuf::from(path.trim()));
-            if configured != self.config.freerdp || minimize != self.config.minimize_on_connect {
+            let program_changed = configured != self.config.freerdp;
+            if program_changed || minimize != self.config.minimize_on_connect || update != self.config.update {
                 let before = self.config.clone();
                 self.config.freerdp = configured;
                 self.config.minimize_on_connect = minimize;
+                self.config.update = update;
                 if let Err(e) = self.save_config() {
                     self.config = before;
                     self.notice = Some(Notice::error(e));
                 }
-                self.program = freerdp::find(self.config.freerdp.as_deref());
-                *self.monitors.lock().unwrap_or_else(PoisonError::into_inner) = MonitorList::Unknown;
-                self.check_program(ui.ctx());
+                // What is saved counts: after an error, the updater keeps the settings it had.
+                self.updates.configure(self.config.update.clone());
+                if program_changed {
+                    self.program = freerdp::find(self.config.freerdp.as_deref());
+                    *self.monitors.lock().unwrap_or_else(PoisonError::into_inner) = MonitorList::Unknown;
+                    self.check_program(ui.ctx());
+                }
             }
         }
         done
@@ -908,9 +946,6 @@ impl App {
             kit::row(ui, "Konfiguration", Some("Passwörter stehen nie darin."), None, |ui| {
                 let mut shown = shown.clone();
                 ui.add(kit::field(&mut shown).desired_width(380.0).font(egui::TextStyle::Monospace));
-            });
-            kit::row(ui, "Version", None, None, |ui| {
-                ui.label(version());
             });
         });
         changed
@@ -1202,8 +1237,10 @@ impl eframe::App for App {
         {
             self.open_settings(&name);
         }
+        self.restart_after_update(ctx);
         self.prompt_window(ctx);
         self.remove_window(ctx);
+        self.update_window(ctx);
         self.quit_window(ctx);
         if !self.sessions.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
@@ -1299,6 +1336,8 @@ mod tests {
         assert_eq!(parse(&["-c", "x"]).connect.as_deref(), Some("x"));
         assert_eq!(parse(&["--connect"]).unknown, ["--connect"]);
         assert_eq!(parse(&["/v:pc"]).unknown, ["/v:pc"]);
+        assert!(parse(&["--updated"]).updated);
+        assert!(parse(&["--updated"]).unknown.is_empty());
     }
 
     #[test]

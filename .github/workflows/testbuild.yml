@@ -20,5 +20,9 @@ concurrency:
 jobs:
   package:
     uses: ./.github/workflows/package.yml
+    # Only dev is signed: a test build of another branch started by hand stays unsigned.
+    secrets:
+      LATINUM_SIGN_PFX_BASE64: ${{ github.ref == 'refs/heads/dev' && secrets.LATINUM_SIGN_PFX_BASE64 || '' }}
+      LATINUM_SIGN_PASSWORD: ${{ github.ref == 'refs/heads/dev' && secrets.LATINUM_SIGN_PASSWORD || '' }}
     with:
       channel: test

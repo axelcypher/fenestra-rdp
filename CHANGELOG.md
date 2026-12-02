@@ -18,6 +18,10 @@ Alle nennenswerten Änderungen an Fenestra. Format nach
 
 ### Hinzugefügt
 
+- Updates von GitHub: Fenestra sucht im eingestellten Abstand nach einer neuen Version (aus,
+  Releases oder auch Vorabversionen), kündigt sie einmal an und installiert sie nach
+  Bestätigung (Prüfsumme, `fenestra.exe` ersetzen, Neustart). Zugang über das Lese-Token
+  `latinum/github/releases` aus der Anmeldeinformationsverwaltung.
 - Verbindungsliste mit Verbinden, Bearbeiten, Duplizieren und Entfernen.
 - Einstellungen je Verbindung: Rechner und Port, Benutzer und Domäne, Passwort (gespeichert oder
   jedes Mal fragen), Zertifikat, Vollbild oder Fenster, Monitore (von FreeRDP abgefragt), über
