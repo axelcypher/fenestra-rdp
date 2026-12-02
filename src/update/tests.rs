@@ -76,6 +76,14 @@ fn the_newest_release_of_the_channel_is_offered() {
         release("v0.3.5", false, false, false),     // files missing
         release("nightly", true, false, true),      // not a version tag
         release("v0.3.1-beta", false, false, true), // a prerelease label without the flag
+        release("vv0.4.1", false, false, true),     // not exactly v<version>
+        release("0.4.2", false, false, true),       // no v
+        release("v0.4.3+build.1", false, false, true),
+        {
+            let mut empty = release("v0.4.4", false, false, true);
+            empty["assets"][0]["size"] = 0.into();
+            empty
+        },
     ];
     assert_eq!(select(&list, UpdateChannel::Stable, "0.2.0").as_deref(), Some("0.2.1"));
     assert_eq!(select(&list, UpdateChannel::Prerelease, "0.2.0").as_deref(), Some("0.3.1-beta"));
@@ -104,7 +112,7 @@ fn only_genuine_releases_are_trusted() {
     let json = serde_json::to_vec(&[release("v0.2.1", false, false, true)]).unwrap();
     let info = select_release(&json, UpdateChannel::Stable, &v("0.2.0")).unwrap().unwrap();
     assert!(info.is_genuine());
-    let bad: [fn(&mut ReleaseInfo); 11] = [
+    let bad: [fn(&mut ReleaseInfo); 13] = [
         |r| r.program_asset = "https://api.github.com/repos/someone/else/releases/assets/101".into(),
         |r| r.checksums_asset = format!("{ASSET_API_PREFIX}102/../103"),
         |r| r.program_asset = String::new(),
@@ -116,6 +124,8 @@ fn only_genuine_releases_are_trusted() {
         |r| r.version = "0.2.1+x".into(),
         |r| r.page = "file:///C:/Windows/System32/cmd.exe".into(),
         |r| r.page = format!("{RELEASE_PAGE_PREFIX}tag/v0.2.1 \"x"),
+        |r| r.program_size = 0,
+        |r| r.program_size = MAX_PROGRAM_SIZE as u64 + 1,
     ];
     for change in bad {
         let mut r = info.clone();

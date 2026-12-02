@@ -147,9 +147,11 @@ struct SavedState {
     announced: Option<String>,
     /// When the last check succeeded.
     last_check: Option<u64>,
-    /// The `ETag` of the last list of releases, and the channel it was selected for.
+    /// The `ETag` of the last list of releases, and the channel and running version it was
+    /// selected for (an older copy with the same file must not take its 304 as „up to date“).
     etag: Option<String>,
     etag_channel: Option<crate::config::UpdateChannel>,
+    etag_version: Option<String>,
 }
 
 impl SavedState {
@@ -378,7 +380,11 @@ impl Updater {
 
     fn fetch(&mut self) -> Result<Option<ReleaseInfo>, String> {
         let channel = self.settings.channel;
-        let etag = self.saved.etag.clone().filter(|_| self.saved.etag_channel == Some(channel));
+        let running = self.current.to_string();
+        let etag =
+            self.saved.etag.clone().filter(|_| {
+                self.saved.etag_channel == Some(channel) && self.saved.etag_version.as_ref() == Some(&running)
+            });
         let token = self.token();
         let signed_in = token.is_some();
         let request = HttpRequest {
@@ -395,6 +401,7 @@ impl Updater {
                 let release = select_release(&response.body, channel, &self.current)?;
                 self.saved.etag = response.etag;
                 self.saved.etag_channel = Some(channel);
+                self.saved.etag_version = Some(running);
                 Ok(release)
             }
             304 => Ok(self.saved.release.clone().filter(|r| r.offered(&self.current, channel))),
@@ -505,18 +512,15 @@ impl Updater {
                 notify();
             }
         };
-        let program = self.fetch_asset(
-            &release.program_asset,
-            &release.program,
-            MAX_PROGRAM_SIZE,
-            DOWNLOAD_DEADLINE,
-            &mut progress,
-        )?;
+        // Never more than the size the release names (is_genuine: 1 byte up to MAX_PROGRAM_SIZE).
+        let limit = usize::try_from(release.program_size).unwrap_or(MAX_PROGRAM_SIZE).min(MAX_PROGRAM_SIZE);
+        let program =
+            self.fetch_asset(&release.program_asset, &release.program, limit, DOWNLOAD_DEADLINE, &mut progress)?;
         if program.status != 200 {
             return Err(format!("{} ließ sich nicht laden (Status {}).", release.program, program.status));
         }
         lock(&self.shared).downloaded = program.body.len() as u64;
-        if release.program_size > 0 && program.body.len() as u64 != release.program_size {
+        if program.body.len() as u64 != release.program_size {
             return Err(format!(
                 "{} hat {} Bytes statt {}; nichts wurde installiert.",
                 release.program,

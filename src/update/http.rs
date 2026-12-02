@@ -6,6 +6,8 @@
 
 use std::time::Duration;
 
+use zeroize::Zeroizing;
+
 use crate::secret::Secret;
 
 /// The only host a token is sent to (GitHub's API).
@@ -100,35 +102,43 @@ impl Http for Unsupported {
     }
 }
 
+/// The error for an answer longer than [`HttpRequest::max_size`].
+pub fn too_large(max_size: usize) -> String {
+    format!("Die Antwort ist größer als erwartet (mehr als {max_size} Bytes).")
+}
+
 /// The request headers of `request` (CRLF-terminated lines) for a request to `host`. A token is
 /// refused for any other host than [`TOKEN_HOST`], and a value with a control character (an
-/// `ETag` with a line break would start another header) is refused.
-pub fn request_headers(request: &HttpRequest, host: &str) -> Result<String, String> {
-    let mut headers = String::new();
-    let mut add = |name: &str, value: &str| {
-        if value.chars().any(char::is_control) {
+/// `ETag` with a line break would start another header) is refused. The text holds the token:
+/// it is reserved in one piece (no copies left behind by growing) and wiped when dropped.
+pub fn request_headers(request: &HttpRequest, host: &str) -> Result<Zeroizing<String>, String> {
+    let token_len = request.token.as_ref().map_or(0, |t| t.expose().len());
+    let etag_len = request.etag.as_ref().map_or(0, String::len);
+    let mut headers = Zeroizing::new(String::with_capacity(256 + token_len + etag_len));
+    let mut add = |name: &str, value: &[&str]| {
+        if value.iter().any(|part| part.chars().any(char::is_control)) {
             return Err(format!("Ungültiger Wert für die Kopfzeile {name}."));
         }
         headers.push_str(name);
         headers.push_str(": ");
-        headers.push_str(value);
+        value.iter().for_each(|part| headers.push_str(part));
         headers.push_str("\r\n");
         Ok(())
     };
     if let Some(etag) = &request.etag {
-        add("If-None-Match", etag)?;
+        add("If-None-Match", &[etag])?;
     }
     if let Some(accept) = request.accept {
-        add("Accept", accept)?;
+        add("Accept", &[accept])?;
     }
     if host == TOKEN_HOST {
-        add("X-GitHub-Api-Version", "2022-11-28")?;
+        add("X-GitHub-Api-Version", &["2022-11-28"])?;
     }
     if let Some(token) = &request.token {
         if host != TOKEN_HOST {
             return Err(format!("Ein Token geht nur an {TOKEN_HOST}."));
         }
-        add("Authorization", &format!("Bearer {}", token.expose()))?;
+        add("Authorization", &["Bearer ", token.expose()])?;
     }
     Ok(headers)
 }
@@ -170,14 +180,14 @@ mod tests {
     #[test]
     fn a_token_only_goes_to_githubs_api() {
         let headers = request_headers(&api_request(true), TOKEN_HOST).unwrap();
-        assert!(headers.contains("Authorization: Bearer ghp_secret\r\n"), "{headers}");
-        assert!(headers.contains("If-None-Match: W/\"abc\"\r\n"), "{headers}");
-        assert!(headers.contains("X-GitHub-Api-Version: 2022-11-28\r\n"), "{headers}");
+        assert!(headers.contains("Authorization: Bearer ghp_secret\r\n"), "{}", *headers);
+        assert!(headers.contains("If-None-Match: W/\"abc\"\r\n"), "{}", *headers);
+        assert!(headers.contains("X-GitHub-Api-Version: 2022-11-28\r\n"), "{}", *headers);
         assert!(request_headers(&api_request(true), "objects.githubusercontent.com").is_err());
         let anonymous = request_headers(&api_request(false), TOKEN_HOST).unwrap();
-        assert!(!anonymous.contains("Authorization"), "{anonymous}");
+        assert!(!anonymous.contains("Authorization"), "{}", *anonymous);
         let storage = request_headers(&HttpRequest::default(), "objects.githubusercontent.com").unwrap();
-        assert!(storage.is_empty(), "{storage}");
+        assert!(storage.is_empty(), "{}", *storage);
     }
 
     #[test]

@@ -49,8 +49,6 @@ pub const STORAGE_HOSTS: [&str; 3] =
 /// The Credential Manager entry whose password is the token for the private repository: a
 /// generic entry shared by the Latinum applications (the user name does not matter).
 pub const CREDENTIAL: &str = "latinum/github/releases";
-/// Where Castellan takes the token from when it fills [`CREDENTIAL`]: the field in Vault.
-pub const CREDENTIAL_SOURCE: &str = "apps/extern/github/latinum-releases-read#TOKEN";
 /// How to store the token by hand. Without a value after `/pass`, `cmdkey` asks for it, so it is
 /// neither on the command line nor in the shell's history.
 pub const CREDENTIAL_COMMAND: &str = "cmdkey /generic:latinum/github/releases /user:latinum /pass";
@@ -295,6 +293,7 @@ impl ReleaseInfo {
             && is_asset_api_url(&self.program_asset)
             && is_asset_api_url(&self.checksums_asset)
             && self.program_asset != self.checksums_asset
+            && (1..=MAX_PROGRAM_SIZE as u64).contains(&self.program_size)
             && is_release_page(&self.page)
     }
 
@@ -364,8 +363,11 @@ pub fn select_release(json: &[u8], channel: UpdateChannel, current: &Version) ->
         if r.draft {
             continue;
         }
-        let Some(text) = r.tag_name.strip_prefix('v') else { continue };
-        let Ok(version) = Version::parse(text) else { continue };
+        // Exactly `v<version>`, as is_genuine expects (not `vv1.0.0`, `1.0.0` or `v1.0.0+build`).
+        let Ok(version) = Version::parse(&r.tag_name) else { continue };
+        if r.tag_name != format!("v{version}") {
+            continue;
+        }
         if channel == UpdateChannel::Stable && (r.prerelease || version.is_prerelease()) {
             continue;
         }
@@ -379,6 +381,9 @@ pub fn select_release(json: &[u8], channel: UpdateChannel, current: &Version) ->
             r.assets.iter().find(|a| a.name == file && a.browser_download_url == url && is_asset_api_url(&a.url))
         };
         let (Some(exe), Some(sums)) = (asset(&program), asset(CHECKSUM_FILE)) else { continue };
+        if exe.size == 0 || exe.size > MAX_PROGRAM_SIZE as u64 {
+            continue;
+        }
         let info = ReleaseInfo {
             version: name,
             tag: r.tag_name.clone(),

@@ -60,13 +60,14 @@ fn activity_line(status: &Status) -> Option<(String, Option<f32>)> {
         Activity::Idle => None,
         Activity::Checking => Some(("Sucht nach einer neuen Version …".to_owned(), None)),
         Activity::Downloading => {
-            let mib = |b: u64| b as f64 / (1024.0 * 1024.0);
+            // German numbers: a decimal comma.
+            let mb = |b: u64| format!("{:.1}", b as f64 / (1024.0 * 1024.0)).replace('.', ",");
             Some(match status.total.filter(|t| *t > 0) {
                 Some(total) => (
-                    format!("Lädt {:.1} von {:.1} MB …", mib(status.downloaded), mib(total)),
+                    format!("Lädt {} von {} MB …", mb(status.downloaded), mb(total)),
                     Some((status.downloaded as f64 / total as f64).clamp(0.0, 1.0) as f32),
                 ),
-                None => (format!("Lädt {:.1} MB …", mib(status.downloaded)), Some(0.0)),
+                None => (format!("Lädt {} MB …", mb(status.downloaded)), Some(0.0)),
             })
         }
         Activity::Installing => Some(("Setzt die neue Version ein …".to_owned(), Some(1.0))),
@@ -102,6 +103,9 @@ impl App {
 
     /// The announcement of a version found for the first time, on top of the list.
     pub(super) fn update_notice(&mut self, ui: &mut egui::Ui) {
+        if self.restart_pending.is_some() {
+            return;
+        }
         let Some(version) = self.updates.status().announce else { return };
         kit::notice(ui, Tone::Info, |ui| {
             ui.label(format!("Fenestra {version} ist da."));
@@ -117,8 +121,15 @@ impl App {
         ui.add_space(6.0);
     }
 
-    /// The button in the header of the list while a new version is offered.
+    /// The button in the header of the list while a new version is offered, or installed and
+    /// waiting for a restart.
     pub(super) fn update_button(&mut self, ui: &mut egui::Ui) {
+        if self.restart_pending.is_some() {
+            if self.restart_button(ui, "Neu starten") {
+                self.restart_now(ui.ctx());
+            }
+            return;
+        }
         if let Some(release) = self.updates.status().available
             && kit::button(ui, &format!("Update {}", release.version)).on_hover_text("Neue Version ansehen").clicked()
         {
@@ -174,7 +185,18 @@ impl App {
             kit::row(ui, "Installiert", None, None, |ui| {
                 ui.label(version());
             });
+            let installed = self.restart_pending.as_ref().map(|(_, v)| v.clone());
             kit::row(ui, "Stand", None, None, |ui| match (&status.available, status.last_check) {
+                _ if installed.is_some() => {
+                    let version = installed.as_deref().unwrap_or_default();
+                    ui.label(
+                        RichText::new(format!("Version {version} ist installiert und gilt nach dem Neustart"))
+                            .color(palette().accent),
+                    );
+                    if self.restart_button(ui, "Neu starten") {
+                        self.restart_now(ui.ctx());
+                    }
+                }
                 (Some(release), _) => {
                     ui.label(RichText::new(format!("Version {} ist da", release.version)).color(palette().accent));
                     if kit::primary(ui, "Ansehen …").clicked() {
@@ -227,7 +249,8 @@ impl App {
 
     /// The confirmation dialog: installed and new version, the notes, and the installation.
     pub(super) fn update_window(&mut self, ctx: &egui::Context) {
-        if !self.update_dialog {
+        if !self.update_dialog || self.restart_pending.is_some() {
+            self.update_dialog = false;
             return;
         }
         let status = self.updates.status();
@@ -256,7 +279,11 @@ impl App {
             if let Some(why) = &status.not_installable {
                 kit::weak(ui, &format!("{why} Die neue Version gibt es auf der Release-Seite."));
             } else {
-                kit::weak(ui, "Fenestra lädt die neue Version von GitHub, prüft ihre Prüfsumme, ersetzt fenestra.exe und startet neu.");
+                kit::weak(
+                    ui,
+                    "Fenestra lädt die neue Version von GitHub, prüft ihre Prüfsumme, ersetzt fenestra.exe und \
+                     startet neu.",
+                );
                 if sessions && !busy {
                     error_line(ui, "Erst alle Verbindungen trennen: Fenestra startet dafür neu.", Tone::Warning);
                 }
@@ -269,11 +296,7 @@ impl App {
             ui.horizontal(|ui| {
                 if status.not_installable.is_none() {
                     let can = !busy && !sessions;
-                    if ui
-                        .add_enabled_ui(can, |ui| kit::primary(ui, "Installieren"))
-                        .inner
-                        .clicked()
-                    {
+                    if ui.add_enabled_ui(can, |ui| kit::primary(ui, "Installieren")).inner.clicked() {
                         self.updates.install(&release.version);
                     }
                 }
@@ -292,19 +315,40 @@ impl App {
     }
 
     /// After an installation: starts the new program and closes this one. With a connection
-    /// open (it started during the download), the new version only counts from the next start.
+    /// open (it started during the download), the restart waits for a click on *Neu starten*
+    /// once all connections are closed; otherwise the new version counts from the next start.
     pub(super) fn restart_after_update(&mut self, ctx: &egui::Context) {
         let Some(program) = self.updates.take_restart() else { return };
         let new = self.updates.status().available.map_or_else(String::new, |r| r.version);
-        if !self.sessions.is_empty() {
+        self.update_dialog = false;
+        self.restart_pending = Some((program, new.clone()));
+        if self.sessions.is_empty() {
+            self.restart_now(ctx);
+        } else {
             self.notice = Some(Notice {
                 tone: Tone::Ok,
-                ..Notice::error(format!("Fenestra {new} ist installiert und gilt ab dem nächsten Start."))
+                ..Notice::error(format!(
+                    "Fenestra {new} ist installiert. „Neu starten“ oben rechts geht, sobald alle Verbindungen getrennt \
+                     sind; sonst gilt die neue Version ab dem nächsten Start."
+                ))
             });
-            self.update_dialog = false;
-            return;
         }
-        match restart(&program) {
+    }
+
+    /// *Neu starten*, usable once no connection runs; whether it was clicked.
+    fn restart_button(&self, ui: &mut egui::Ui, label: &str) -> bool {
+        let can = self.sessions.is_empty();
+        ui.add_enabled_ui(can, |ui| kit::primary(ui, label))
+            .inner
+            .on_hover_text("Fenestra mit der neuen Version neu starten")
+            .on_disabled_hover_text("Erst alle Verbindungen trennen")
+            .clicked()
+    }
+
+    /// Starts the installed version and closes this one.
+    fn restart_now(&mut self, ctx: &egui::Context) {
+        let Some((program, new)) = &self.restart_pending else { return };
+        match restart(program) {
             Ok(()) => {
                 self.quit_confirmed = true;
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -316,7 +360,6 @@ impl App {
                         "Fenestra {new} ist installiert, startet aber nicht von selbst ({e}). Bitte Fenestra neu starten."
                     ))
                 });
-                self.update_dialog = false;
             }
         }
     }
@@ -347,9 +390,9 @@ mod tests {
         status.activity = Activity::Downloading;
         status.downloaded = 3 * 1024 * 1024;
         status.total = Some(12 * 1024 * 1024);
-        assert_eq!(activity_line(&status), Some(("Lädt 3.0 von 12.0 MB …".to_owned(), Some(0.25))));
+        assert_eq!(activity_line(&status), Some(("Lädt 3,0 von 12,0 MB …".to_owned(), Some(0.25))));
         status.total = None;
-        assert_eq!(activity_line(&status), Some(("Lädt 3.0 MB …".to_owned(), Some(0.0))));
+        assert_eq!(activity_line(&status), Some(("Lädt 3,0 MB …".to_owned(), Some(0.0))));
         status.total = Some(1);
         assert_eq!(activity_line(&status).and_then(|(_, p)| p), Some(1.0), "never more than all");
         status.activity = Activity::Installing;

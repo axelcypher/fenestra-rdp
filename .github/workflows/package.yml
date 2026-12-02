@@ -3,7 +3,7 @@ name: Package
 # Builds the Windows zip of Fenestra (fenestra.exe, README.md, LICENSE, latinum-codesign.cer),
 # the program on its own (for the update inside Fenestra) and the SHA-256 checksums of both.
 # fenestra.exe is signed with the Latinum certificate (secrets LATINUM_SIGN_PFX_BASE64 and
-# LATINUM_SIGN_PASSWORD; the callers pass their secrets on with `secrets: inherit`).
+# LATINUM_SIGN_PASSWORD, passed on by the callers; nothing else).
 # No tests: CI tests the same commit.
 # Called by testbuild.yml and release.yml:
 #
@@ -28,6 +28,13 @@ on:
         required: false
         type: string
         default: ""
+    secrets:
+      LATINUM_SIGN_PFX_BASE64:
+        description: The Latinum certificate (PFX, Base64)
+        required: false
+      LATINUM_SIGN_PASSWORD:
+        description: Its password
+        required: false
     outputs:
       name:
         description: The name of the artifact
@@ -83,8 +90,10 @@ jobs:
               $env:LATINUM_SIGN_PFX = Join-Path $dir 'codesign.pfx'
               [IO.File]::WriteAllBytes($env:LATINUM_SIGN_PFX, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
             }
-            # Only the secrets count, not a certificate file of the runner's user.
-            $used = ./packaging/sign.ps1 -Files target/release/fenestra.exe -PropertiesFile ''
+            # Only the secrets count, not a certificate file of the runner's user. A release must
+            # carry a timestamp, so that its signature outlives the certificate.
+            $release = $env:CHANNEL -eq 'release'
+            $used = ./packaging/sign.ps1 -Files target/release/fenestra.exe -PropertiesFile '' -RequireTimestamp:$release
             $cer = 'packaging/latinum-codesign.cer'
             $expected = if (Test-Path -LiteralPath $cer) {
               (New-Object Security.Cryptography.X509Certificates.X509Certificate2((Resolve-Path -LiteralPath $cer).Path)).Thumbprint
@@ -92,7 +101,7 @@ jobs:
             $problem = if (-not $used) { 'fenestra.exe ist nicht signiert (Secrets LATINUM_SIGN_PFX_BASE64 und LATINUM_SIGN_PASSWORD fehlen)' }
               elseif (-not $expected) { "$cer fehlt" }
               elseif ($used -ne $expected) { "signiert mit $used, $cer ist $expected" }
-            if ($problem -and $env:CHANNEL -eq 'release') { throw "$problem. Ein Release wird nur mit dem Latinum-Zertifikat veröffentlicht." }
+            if ($problem -and $release) { throw "$problem. Ein Release wird nur mit dem Latinum-Zertifikat veröffentlicht." }
             if ($problem) { Write-Output "::warning::$problem." }
           } finally {
             Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue

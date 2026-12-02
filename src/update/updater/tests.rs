@@ -43,7 +43,10 @@ impl Http for FakeHttp {
         let (url, answer) = net.answers.pop_front().expect("an unexpected request");
         assert_eq!(url, r.url);
         if let Ok(a) = &answer {
-            assert!(a.body.len() <= r.max_size);
+            // As the real client: never more than the limit.
+            if a.body.len() > r.max_size {
+                return Err(crate::update::http::too_large(r.max_size));
+            }
             progress(a.body.len() as u64, Some(a.body.len() as u64));
         }
         answer
@@ -153,8 +156,13 @@ fn a_check_offers_the_newest_release_and_announces_it_once() {
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(!text.contains("ghp_secret"), "{text}");
     // The running new version is not offered its own release.
-    let newer = rig("0.2.0", UpdateSettings::default(), Some(path), true);
+    let mut newer = rig("0.2.0", UpdateSettings::default(), Some(path), true);
     assert_eq!(status(&newer).available, None);
+    // The ETag belongs to the version that read the list: another one asks without it (a 304
+    // would otherwise keep what the other version found).
+    newer.http.ok(RELEASES_API_URL, &list(&[release("v0.2.0", false, false, true)]));
+    newer.updater.check();
+    assert_eq!(newer.http.seen()[0].2, None);
 }
 
 #[test]
@@ -220,7 +228,7 @@ fn the_download_follows_the_redirect_without_the_token_and_installs() {
 fn nothing_is_installed_from_a_foreign_host_or_with_a_wrong_checksum() {
     let sums_ok = format!("{}  Fenestra-0.2.0-windows-x64.exe\n", sha256_hex(b"new"));
     type Script = fn(&FakeHttp, &str);
-    let cases: [(&str, Script); 4] = [
+    let cases: [(&str, Script); 5] = [
         ("nicht GitHubs Speicher", |h, _| {
             h.status(&format!("{ASSET_API_PREFIX}102"), 302, Some("https://evil.example/sums"));
         }),
@@ -228,9 +236,13 @@ fn nothing_is_installed_from_a_foreign_host_or_with_a_wrong_checksum() {
             h.ok(&format!("{ASSET_API_PREFIX}102"), sums.as_bytes());
             h.ok(&format!("{ASSET_API_PREFIX}101"), b"bad");
         }),
-        ("Bytes statt", |h, sums| {
+        ("größer als erwartet (mehr als 3 Bytes)", |h, sums| {
             h.ok(&format!("{ASSET_API_PREFIX}102"), sums.as_bytes());
             h.ok(&format!("{ASSET_API_PREFIX}101"), b"newer");
+        }),
+        ("Bytes statt", |h, sums| {
+            h.ok(&format!("{ASSET_API_PREFIX}102"), sums.as_bytes());
+            h.ok(&format!("{ASSET_API_PREFIX}101"), b"ne");
         }),
         ("keine Prüfsumme", |h, _| {
             h.ok(&format!("{ASSET_API_PREFIX}102"), b"0000  other.exe\n");

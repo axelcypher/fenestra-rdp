@@ -38,7 +38,10 @@ param(
     [string]$Description = 'Fenestra',
     [string]$DescriptionUrl = 'https://github.com/axelcypher/fenestra-rdp',
     # Overrides the timestamp server of the certificate configuration.
-    [string]$TimestampUrl
+    [string]$TimestampUrl,
+    # Fail instead of signing without a timestamp (releases: the signature must outlive the
+    # certificate).
+    [switch]$RequireTimestamp
 )
 
 Set-StrictMode -Version Latest
@@ -144,11 +147,15 @@ try {
     $hasKey = $certificate.HasPrivateKey
     $purposes = @($certificate.Extensions | Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension] } |
             ForEach-Object { $_.EnhancedKeyUsages } | ForEach-Object { $_.Value })
+    $isAuthority = @($certificate.Extensions | Where-Object { $_ -is [Security.Cryptography.X509Certificates.X509BasicConstraintsExtension] -and $_.CertificateAuthority }).Count -gt 0
     $notAfter = $certificate.NotAfter
 }
 finally { $certificate.Reset() }
 if (-not $hasKey) { throw "Das Zertifikat $thumbprint enthält keinen privaten Schlüssel." }
-if ($purposes.Count -gt 0 -and $purposes -notcontains $codeSigningOid) { throw "Das Zertifikat $thumbprint ist nicht für Code-Signing ausgestellt." }
+# Users trust it in LocalMachine\Root: it must be good for signing programs and nothing else
+# (no CA that could issue certificates for websites, no further purposes).
+if ($purposes.Count -ne 1 -or $purposes[0] -ne $codeSigningOid) { throw "Das Zertifikat $thumbprint ist nicht nur für Code-Signing ausgestellt (Zwecke: $($purposes -join ', '))." }
+if ($isAuthority) { throw "Das Zertifikat $thumbprint ist ein CA-Zertifikat; signiert wird nur mit einem Zertifikat ohne CA-Recht." }
 if ($notAfter -lt (Get-Date)) { throw "Das Zertifikat $thumbprint ist am $($notAfter.ToString('yyyy-MM-dd')) abgelaufen." }
 
 $signtool = Find-SignTool
@@ -166,6 +173,7 @@ foreach ($path in $paths) {
         Start-Sleep -Seconds 3
     }
     if ($result.Code -ne 0) {
+        if ($RequireTimestamp) { throw "${name}: Der Zeitstempeldienst $($config.Timestamp) antwortet nicht; ohne Zeitstempel wird nicht signiert (-RequireTimestamp)." }
         Write-Warning "${name}: Der Zeitstempeldienst $($config.Timestamp) antwortet nicht; signiere ohne Zeitstempel. Die Signatur gilt dann nur, solange das Zertifikat gilt."
         $timestamped = $false
         $result = Invoke-SignTool $signtool ($base + @($path)) $config.Password

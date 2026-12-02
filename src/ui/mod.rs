@@ -205,6 +205,8 @@ struct App {
     updates: crate::update::updater::Handle,
     /// The confirmation dialog of an update is open.
     update_dialog: bool,
+    /// An update is installed (program and version) and waits for the restart.
+    restart_pending: Option<(PathBuf, String)>,
 }
 
 impl std::fmt::Debug for App {
@@ -267,6 +269,7 @@ impl App {
             dark: None,
             updates,
             update_dialog: false,
+            restart_pending: None,
         };
         app.check_program(&cc.egui_ctx);
         if !options.unknown.is_empty() {

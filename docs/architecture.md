@@ -46,18 +46,18 @@ Linux geprüft.
 
 ## Wächter und Toolbar
 
-Der Wächter (`session::Watcher`) läuft alle 150 ms: Er wartet auf das Ende des Prozesses, sucht
-das Sitzungsfenster, führt die Wünsche der Toolbar aus und legt die Toolbar oben mittig über die
-Sitzung. Sitzungsfenster ist nur ein Fenster des Prozesses mit dem Titel der Sitzung
-(beginnt mit `FreeRDP: `, oder genau der `/t:` aus den weiteren Argumenten,
-`args::window_title`, `platform::is_session_title`); bei mehreren das größte. Der SDL-Client
-öffnet es erst, wenn die Verbindung steht (`postConnect`). Seine Dialoge (Verbinden, Fehler, Zertifikat) haben andere Titel und zählen nie, auch wenn sie
-auf einem skalierten Bildschirm groß sind; bis zum Sitzungsfenster gilt die Verbindung als
-*verbindet*. Erst dann minimiert Fenestra das Hauptfenster (*Nach dem Verbinden minimieren*,
-`Event::Connected`), damit eine fehlschlagende Verbindung es nicht versteckt. Die Toolbar wird
-versteckt, wenn die Sitzung nicht im Vordergrund oder minimiert ist, und jede Sekunde wieder
-nach oben geholt. Trennen schickt `WM_CLOSE` (FreeRDP trennt sauber); nach 5 Sekunden ohne Ende
-wird der Prozess beendet.
+Der Wächter (`session::Watcher`) läuft alle 150 ms: Er wartet auf das Ende des Prozesses, sucht das
+Sitzungsfenster, führt die Wünsche der Toolbar aus und legt die Toolbar oben mittig über die
+Sitzung. Sitzungsfenster ist nur ein Fenster des Prozesses mit dem Titel der Sitzung (beginnt mit
+`FreeRDP: `, oder genau der `/t:` aus den weiteren Argumenten, `args::window_title`,
+`platform::is_session_title`); bei mehreren das größte. Der SDL-Client öffnet es erst, wenn die
+Verbindung steht (`postConnect`). Seine Dialoge (Verbinden, Fehler, Zertifikat) haben andere Titel
+und zählen nie, auch wenn sie auf einem skalierten Bildschirm groß sind; bis zum Sitzungsfenster
+gilt die Verbindung als *verbindet*. Erst dann minimiert Fenestra das Hauptfenster (*Nach dem
+Verbinden minimieren*, `Event::Connected`), damit eine fehlschlagende Verbindung es nicht versteckt.
+Die Toolbar wird versteckt, wenn die Sitzung nicht im Vordergrund oder minimiert ist, und jede
+Sekunde wieder nach oben geholt. Trennen schickt `WM_CLOSE` (FreeRDP trennt sauber); nach 5 Sekunden
+ohne Ende wird der Prozess beendet.
 
 Die Toolbar ist ein eigenes egui-Fenster (deferred viewport), damit sie auch gezeichnet wird,
 während das Hauptfenster minimiert ist. Sie sucht ihr eigenes Fenster im UI-Thread an ihrem
@@ -89,14 +89,18 @@ einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befe
   (`Fenestra-<v>-windows-x64.exe`, `SHA256SUMS.txt`) unter der Adresse dieses Tags.
 * **Laden erst nach Bestätigung:** Die Dateien kommen über die API-Adresse des Assets
   (`Accept: application/octet-stream`). Weiterleitungen folgt Fenestra selbst und nur zu
-  GitHubs Speicher (`*.githubusercontent.com`, HTTPS, Port 443) und dann ohne Token. Größe,
-  SHA-256 aus `SHA256SUMS.txt` und die Grenzen (Liste 4 MiB, Prüfsummen 64 KiB, Programm
-  128 MiB) werden geprüft, bevor etwas auf die Platte kommt.
+  GitHubs Speicher (`objects`, `release-assets` und `github-releases.githubusercontent.com`,
+  HTTPS, Port 443) und dann ohne Token. Geprüft wird, bevor etwas auf die Platte kommt: SHA-256
+  aus `SHA256SUMS.txt`, die Größe genau wie im Release angegeben (1 Byte bis 128 MiB) und die
+  Grenzen für die Liste (4 MiB) und die Prüfsummen (64 KiB).
 * **Austausch:** `fenestra.exe.new` schreiben und erneut prüfen, `fenestra.exe` →
   `fenestra.exe.old`, `.new` → `fenestra.exe` (bei einem Fehler zurück). Dann startet die neue
-  Version mit `--updated` und entfernt `.old`. Läuft gerade eine Verbindung, gilt die neue
-  Version ab dem nächsten Start. Ohne Schreibrecht im Ordner verweist Fenestra auf die
-  Release-Seite.
+  Version mit `--updated` und entfernt `.old`. Läuft gerade eine Verbindung, wartet *Neu
+  starten*, bis sie getrennt ist (sonst gilt die neue Version ab dem nächsten Start). Ein
+  Umbenennen, das scheitert (Virenscanner), wird bis zu fünfmal in einer Sekunde wiederholt.
+  Ohne Schreibrecht im Ordner verweist Fenestra auf die Release-Seite.
+* **ETag** gilt nur für denselben Kanal und dieselbe laufende Version: Eine ältere Kopie mit
+  derselben `update.json` fragt ohne und bekommt die ganze Liste.
 * **Ohne Token** (Repository privat) meldet Fenestra, wo der Eintrag hingehört, und zeigt den
   `cmdkey`-Befehl ohne Wert; Fehler von GitHub (401, 403, 404, 429) erklären sich im Klartext.
 
@@ -142,6 +146,11 @@ einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befe
   starten: Fenestra hat keinen Installer, nur ein Zip. Dateien, die Fenestra selbst lädt, tragen
   keine Markierung „aus dem Internet“; Windows fragt deshalb beim Neustart nicht nach.
   Debug-Builds und Linux installieren nichts (nur prüfen und anzeigen).
+* **Einstellung als Optionsknöpfe** (Aus, Releases, auch Vorabversionen) mit Abstand darunter,
+  statt der drei Karten aus dem Konzept: Die Seite *Allgemein* besteht aus Zeilen in Karten wie
+  bei Tessera; drei Karten für eine Wahl passten nicht dazu.
+* **Nach einer Installation während einer Verbindung** bleibt *Neu starten* im Kopf der Liste
+  und unter *Allgemein*, nutzbar, sobald alle Verbindungen getrennt sind.
 * **WinHTTP statt einer HTTP-Bibliothek**: TLS und Proxy von Windows, keine weitere
   Abhängigkeit. Weiterleitungen sind abgeschaltet, damit das Token nie mitreist.
 * **Warnung nach dem Speichern** (ein alter Eintrag ließ sich nicht entfernen): Beim Verbinden

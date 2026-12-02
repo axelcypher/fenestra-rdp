@@ -62,11 +62,11 @@ pub fn replace_program(program: &Path, data: &[u8], sha256: &str) -> Result<(), 
             old.display()
         ));
     }
-    if let Err(e) = fs::rename(program, &old) {
+    if let Err(e) = rename_retrying(program, &old) {
         return fail(cannot_write(e));
     }
-    if let Err(e) = fs::rename(&new, program) {
-        let back = fs::rename(&old, program);
+    if let Err(e) = rename_retrying(&new, program) {
+        let back = rename_retrying(&old, program);
         return fail(match back {
             Ok(()) => cannot_write(e),
             Err(b) => format!(
@@ -78,6 +78,21 @@ pub fn replace_program(program: &Path, data: &[u8], sha256: &str) -> Result<(), 
         });
     }
     Ok(())
+}
+
+/// Renames `from` to `to`, up to five times within a second: a virus scanner may hold a file it
+/// just saw for a moment.
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempt = 1;
+    loop {
+        match fs::rename(from, to) {
+            Err(_) if attempt < 5 => {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            result => return result,
+        }
+    }
 }
 
 /// Removes the old program an update left behind; `false` while it cannot be removed yet.

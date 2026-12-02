@@ -24,7 +24,7 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::core::{HRESULT, PCWSTR, PWSTR, w};
 use zeroize::Zeroizing;
 
-use crate::update::http::{Http, HttpRequest, HttpResponse, request_headers};
+use crate::update::http::{Http, HttpRequest, HttpResponse, request_headers, too_large};
 use crate::update::parse_https_url;
 
 /// Timeouts of name resolution, connecting, sending and each receive (milliseconds).
@@ -147,7 +147,7 @@ impl WinHttp {
         let deadline = Instant::now() + limit;
         let url = parse_https_url(&req.url)?;
         // The headers hold the token: wiped when dropped.
-        let headers = Zeroizing::new(request_headers(req, &url.host)?);
+        let headers = request_headers(req, &url.host)?;
         let session = self.session()?;
         let host = wide(&url.host);
         let path = wide(&url.path);
@@ -174,7 +174,9 @@ impl WinHttp {
         // SAFETY: valid request handle; the option's value is a DWORD passed with its length.
         unsafe { WinHttpSetOption(Some(request.0.cast_const()), WINHTTP_OPTION_DISABLE_FEATURE, Some(&option)) }
             .map_err(|e| format!("WinHttpSetOption: {}", error_text(&e)))?;
-        let wide_headers: Zeroizing<Vec<u16>> = Zeroizing::new(headers.encode_utf16().collect());
+        // Reserved in one piece: UTF-16 has at most as many units as UTF-8 has bytes.
+        let mut wide_headers: Zeroizing<Vec<u16>> = Zeroizing::new(Vec::with_capacity(headers.len()));
+        wide_headers.extend(headers.encode_utf16());
         let headers = (!wide_headers.is_empty()).then_some(wide_headers.as_slice());
         // SAFETY: valid request handle; the headers are passed with their length; no body.
         unsafe { WinHttpSendRequest(request.0, headers, None, 0, 0, 0) }
@@ -197,7 +199,7 @@ impl WinHttp {
             if let Some(length) = length
                 && usize::try_from(length).map_or(true, |l| l > req.max_size)
             {
-                return Err(format!("Die Datei ist größer als {} MiB.", req.max_size >> 20));
+                return Err(too_large(req.max_size));
             }
             response.body = read_body(&request, req.max_size, deadline, limit, length.map(u64::from), progress)?;
         }
@@ -298,7 +300,7 @@ fn read_body(
         let start = body.len();
         let len = usize::try_from(available).unwrap_or(usize::MAX);
         if start.saturating_add(len) > max {
-            return Err(format!("Die Datei ist größer als {} MiB.", max >> 20));
+            return Err(too_large(max));
         }
         body.resize(start + len, 0);
         let mut read = 0u32;

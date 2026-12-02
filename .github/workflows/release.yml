@@ -42,7 +42,9 @@ jobs:
     needs: check
     if: needs.check.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/package.yml
-    secrets: inherit
+    secrets:
+      LATINUM_SIGN_PFX_BASE64: ${{ secrets.LATINUM_SIGN_PFX_BASE64 }}
+      LATINUM_SIGN_PASSWORD: ${{ secrets.LATINUM_SIGN_PASSWORD }}
     with:
       channel: release
       ref: ${{ github.sha }}

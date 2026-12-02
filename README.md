@@ -48,6 +48,14 @@ Import-Certificate -FilePath .\latinum-codesign.cer -CertStoreLocation Cert:\Loc
 Import-Certificate -FilePath .\latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
 ```
 
+Was das erlaubt: Der PC vertraut danach Programmen, die mit diesem Zertifikat signiert sind. Es
+taugt nur zum Signieren von Programmen (einziger Zweck Code-Signing, kein CA-Zertifikat, das
+Zertifikate für Webseiten ausstellen könnte; `packaging/sign.ps1` signiert mit keinem anderen).
+Wer den privaten Schlüssel hätte, könnte Programme signieren, denen dieser PC vertraut; er liegt
+deshalb nur auf helen und als Secret der Latinum-Repositorys. Rückgängig: das Zertifikat
+„Latinum“ in `certlm.msc` unter *Vertrauenswürdige Stammzertifizierungsstellen* und
+*Vertrauenswürdige Herausgeber* löschen.
+
 SmartScreen kann eine aus dem Browser geladene Datei trotzdem noch einmal anhalten, weil es nur
 gekaufte Zertifikate mit Ruf kennt; Updates, die Fenestra selbst lädt, betrifft das nicht.
 
