@@ -27,6 +27,7 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 | Erstfassung (PR #1) | 1 | 7.8 | nicht bestanden | [initial-attempt-1.md](initial-attempt-1.md) |
 | Erstfassung (PR #1) | 2 | 8.6 | bestanden | [initial-attempt-2.md](initial-attempt-2.md) |
 | Knöpfe der Liste, Status beim Verbinden (PR #2) | 1 | 8.2 | nicht bestanden | [fix-list-connect-attempt-1.md](fix-list-connect-attempt-1.md) |
+| Knöpfe der Liste, Status beim Verbinden (PR #2) | 2 | 8.8 | bestanden | [fix-list-connect-attempt-2.md](fix-list-connect-attempt-2.md) |
 
 ## Offene Punkte
 
@@ -42,8 +43,11 @@ neu einzutragen ist, die Warnung nach dem Speichern bleibt sichtbar (Fenster wir
 minimiert), und der Statustext des Passworts ist gegen den Plan getestet. Die Tests beider
 Reviews stecken in den regulären Tests. Keine Punkte offen.
 
-Knöpfe der Liste und Status beim Verbinden (PR #2): Versuch 1 mit 8.2 nicht bestanden. Behoben
-für Versuch 2: FR1-M1 (der zweite Klick eines Doppelklicks auf „Verbinden“ trennt nicht,
+Knöpfe der Liste und Status beim Verbinden (PR #2): bestanden mit 8.8 in Versuch 2 (Versuch 1:
+8.2). Offen sind zwei niedrige Befunde, die der nächste PR (Auto-Update) mitnimmt: FR2-N1 (ein
+Dreifachklick oder ein langsamer Doppelklick zwischen 0.3 und 0.5 s auf „Verbinden“ trennt
+gleich wieder) und FR2-N2 (Kleinigkeiten in Kommentaren und `docs/architecture.md`). Die Tests
+aus Versuch 2 liegen unter `review-tests/`. Behoben für Versuch 2: FR1-M1 (der zweite Klick eines Doppelklicks auf „Verbinden“ trennt nicht,
 `kit::single_click`), FR1-M2 (die Labels der Karte sind nicht auswählbar, ein Doppelklick auf
 den Namen verbindet), FR1-N1 (*Neu verbinden* prüft den Rechner erneut; der Beenden-Dialog nennt
 Verbindungen in der Prüfung), FR1-N2 (`/port:` gilt für die Prüfung, ein eigenes `/v:` lässt
