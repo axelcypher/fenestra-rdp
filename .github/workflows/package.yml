@@ -1,6 +1,7 @@
 name: Package
 
-# Builds the Windows zip of Fenestra (fenestra.exe, README.md, LICENSE) and its SHA-256 checksum.
+# Builds the Windows zip of Fenestra (fenestra.exe, README.md, LICENSE), the program on its own
+# (for the update inside Fenestra) and the SHA-256 checksums of both.
 # No tests: CI tests the same commit.
 # Called by testbuild.yml and release.yml:
 #
@@ -8,7 +9,7 @@ name: Package
 #   artifact kept for 14 days and, on helen, a copy in the build folder (vars.TESTBUILD_DIR,
 #   default F:\Repositories\Builds). The window shows "0.1.0 (build 12)".
 # * channel `release`: file names with the version only (Fenestra-0.1.0-windows-x64.zip,
-#   SHA256SUMS.txt).
+#   Fenestra-0.1.0-windows-x64.exe, SHA256SUMS.txt). Fenestra looks for exactly these names.
 #
 # Version, build number and file names: .github/scripts/release.sh info (docs/releasing.md).
 # Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
@@ -73,8 +74,13 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stage, dist | Out-Null
           Copy-Item target/release/fenestra.exe, README.md, LICENSE -Destination $stage
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/$env:NAME.zip" -Force
-          $hash = (Get-FileHash "dist/$env:NAME.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $env:NAME.zip" | Set-Content -Encoding ascii "dist/$env:SUMS"
+          # The program on its own, for the update inside Fenestra (src/update).
+          Copy-Item target/release/fenestra.exe -Destination "dist/$env:NAME.exe"
+          $lines = foreach ($file in "$env:NAME.zip", "$env:NAME.exe") {
+            $hash = (Get-FileHash "dist/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $file"
+          }
+          $lines | Set-Content -Encoding ascii "dist/$env:SUMS"
           Get-ChildItem dist | ForEach-Object { "$($_.Name) $($_.Length)" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

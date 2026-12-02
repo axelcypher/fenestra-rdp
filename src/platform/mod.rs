@@ -2,14 +2,28 @@
 //! send it FreeRDP's shortcuts, and keep the toolbar over it.
 //!
 //! The geometry ([`toolbar_origin`], [`pick_session_window`]) is plain code, tested on every
-//! system. The Windows calls are in `windows.rs`; elsewhere (development builds) the functions do
-//! nothing.
+//! system. The Windows calls are in `windows.rs` (and the updater's WinHTTP client in `http.rs`);
+//! elsewhere (development builds) the functions do nothing.
 
+#[cfg(windows)]
+mod http;
 #[cfg(windows)]
 mod windows;
 
 #[cfg(windows)]
 pub use self::windows::*;
+
+/// The HTTPS client of the updater: WinHTTP on Windows, elsewhere none.
+pub fn http_client() -> Box<dyn crate::update::http::Http> {
+    #[cfg(windows)]
+    {
+        Box::new(http::WinHttp::default())
+    }
+    #[cfg(not(windows))]
+    {
+        Box::new(crate::update::http::Unsupported)
+    }
+}
 
 /// A window handle as a number (it is sent between threads).
 pub type Hwnd = isize;
@@ -137,6 +151,7 @@ mod fallback {
     pub fn style_main_window(_hwnd: Hwnd, _dark: bool) {}
     /// Elsewhere the error goes to stderr.
     #[allow(clippy::print_stderr)]
+    pub fn open_url(_url: &str) {}
     pub fn error_box(title: &str, text: &str) {
         eprintln!("{title}: {text}");
     }

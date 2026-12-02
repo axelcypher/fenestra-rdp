@@ -51,12 +51,33 @@ sich Fenestra wieder. Die fertige Zeile steht in den Einstellungen der Verbindun
   Passwort entfernt Fenestra beim Speichern, wenn keine andere Verbindung es nutzt.
 * Meldet der Server eine falsche Anmeldung, bietet Fenestra *Passwort ändern* an.
 
+## Updates
+
+Fenestra fragt GitHub alle 6 Stunden nach einer neuen Version (einstellbar unter *Allgemein*:
+aus, nur Releases oder auch Vorabversionen; Abstand von stündlich bis wöchentlich). Eine neue
+Version wird einmal oben in der Liste angekündigt und bleibt danach als Knopf *Update X.Y.Z*
+im Kopf der Liste. Geladen wird erst, wenn du bestätigst: Fenestra prüft die Prüfsumme,
+ersetzt `fenestra.exe` und startet neu (dafür müssen alle Verbindungen getrennt sein).
+
+Das Repository ist privat. Fenestra braucht deshalb das Lese-Token
+`latinum/github/releases` in der Anmeldeinformationsverwaltung; Castellan legt es an. Von Hand
+(fragt nach dem Token, es landet nicht in der Befehlszeile):
+
+```bat
+cmdkey /generic:latinum/github/releases /user:latinum /pass
+```
+
 ## Konfiguration
 
 `%APPDATA%\Fenestra\config.toml`, von Fenestra geschrieben und von Hand lesbar:
 
 ```toml
 minimize-on-connect = true
+
+[update]
+enabled = true
+channel = "stable"         # oder "prerelease"
+interval-hours = 6
 
 [[profiles]]
 name = "Arbeitsplatz"

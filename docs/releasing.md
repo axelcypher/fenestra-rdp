@@ -60,3 +60,6 @@ Meldung des Testbuilds sind 48 Stunden ohne Einwand vergangen.
    das letzte Tag und noch nicht vergeben ist und dass `CHANGELOG.md` ihren Abschnitt hat.
 3. Nach grüner CI als Merge-Commit mergen. Der Workflow `release.yml` baut das Zip, setzt das
    Tag `vX.Y.Z` und veröffentlicht das GitHub-Release mit dem Abschnitt aus `CHANGELOG.md`.
+   Zum Release gehören `Fenestra-X.Y.Z-windows-x64.zip`, `Fenestra-X.Y.Z-windows-x64.exe` und
+   `SHA256SUMS.txt` mit den Prüfsummen beider Dateien. Das Update in Fenestra sucht genau diese
+   Namen; ein Release ohne die `.exe` oder ihre Prüfsumme wird nicht angeboten.

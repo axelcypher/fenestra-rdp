@@ -16,8 +16,9 @@ Linux geprüft.
 | `monitors` | Liest die Ausgabe von `/list:monitor`. |
 | `exit_code` | Beschreibt FreeRDPs Exitcodes in Klartext (aus `client/SDL/SDL3/sdl_utils.hpp`). |
 | `session` | Startet FreeRDP und überwacht eine Verbindung in einem eigenen Thread (Wächter). |
-| `platform` | Die Fensteraufrufe von Win32 (Sitzungsfenster finden, Toolbar platzieren, Tastenkürzel senden); unter Linux leere Stellvertreter. |
-| `ui` | Hauptfenster (Liste, Einstellungen, Import, Allgemein, Dialoge), Toolbar, Design (`theme`, `kit`). |
+| `update` | Updates von GitHub (siehe „Updates“): Versionen und Releases (`mod.rs`), Anfragen und Token (`http`), Austausch des Programms (`replace`), Zeitplan und Zustand im eigenen Thread (`updater`). Ohne Fenster und ohne Netz testbar. |
+| `platform` | Die Fensteraufrufe von Win32 (Sitzungsfenster finden, Toolbar platzieren, Tastenkürzel senden, Release-Seite öffnen) und der HTTP-Client für Updates (WinHTTP, `http.rs`); unter Linux leere Stellvertreter. |
+| `ui` | Hauptfenster (Liste, Einstellungen, Import, Allgemein, Dialoge), Toolbar, Updates (`updates`), Design (`theme`, `kit`). |
 
 ## Verbinden
 
@@ -67,6 +68,34 @@ Nachrichtenschleife (`ShowWindowAsync`, `SWP_ASYNCWINDOWPOS`, Titel über
 braucht, und der Wächter, der auf eine Antwort des UI-Threads wartet, einander blockieren. Vollbild und Fangen sendet sie als FreeRDPs Tastenkürzel (rechte
 Umschalttaste + Enter bzw. G, Scancodes) an das Sitzungsfenster.
 
+## Updates
+
+Nach dem Latinum-Konzept für Auto-Updates. Der Updater (`update::updater::Updater`) läuft in
+einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befehle über
+`Handle` (prüfen, Einstellungen, installieren, Ankündigung gesehen).
+
+* **Wann:** 60 Sekunden nach dem Start, dann im eingestellten Abstand (`[update]` in der
+  Konfiguration, 1–720 Stunden, Standard 6). Nach einem Fehler erneut nach 5 Minuten, dann
+  doppelt so lange, höchstens bis zum normalen Abstand. Letzte Prüfung, ETag und gefundene
+  Version stehen in `%APPDATA%\Fenestra\update.json`; eine Version wird nur einmal angekündigt.
+* **Woher:** `GET /repos/axelcypher/fenestra-rdp/releases` mit dem Lese-Token aus der
+  Anmeldeinformationsverwaltung (`latinum/github/releases`, legt Castellan an; UTF-16 oder
+  UTF-8). Das Token geht nur an `api.github.com`. Angeboten wird die höchste Version des Kanals
+  (Releases oder auch Vorabversionen), ohne Entwürfe und nur mit beiden Dateien
+  (`Fenestra-<v>-windows-x64.exe`, `SHA256SUMS.txt`) unter der Adresse dieses Tags.
+* **Laden erst nach Bestätigung:** Die Dateien kommen über die API-Adresse des Assets
+  (`Accept: application/octet-stream`). Weiterleitungen folgt Fenestra selbst und nur zu
+  GitHubs Speicher (`*.githubusercontent.com`, HTTPS, Port 443) und dann ohne Token. Größe,
+  SHA-256 aus `SHA256SUMS.txt` und die Grenzen (Liste 4 MiB, Prüfsummen 64 KiB, Programm
+  128 MiB) werden geprüft, bevor etwas auf die Platte kommt.
+* **Austausch:** `fenestra.exe.new` schreiben und erneut prüfen, `fenestra.exe` →
+  `fenestra.exe.old`, `.new` → `fenestra.exe` (bei einem Fehler zurück). Dann startet die neue
+  Version mit `--updated` und entfernt `.old`. Läuft gerade eine Verbindung, gilt die neue
+  Version ab dem nächsten Start. Ohne Schreibrecht im Ordner verweist Fenestra auf die
+  Release-Seite.
+* **Ohne Token** (Repository privat) meldet Fenestra, wo der Eintrag hingehört, und zeigt den
+  `cmdkey`-Befehl ohne Wert; Fehler von GitHub (401, 403, 404, 429) erklären sich im Klartext.
+
 ## Entscheidungen und Annahmen
 
 * **Standardeingabe statt `/p:`**: FreeRDP 3 liest Argumente mit `/args-from:stdin`; ältere
@@ -105,5 +134,11 @@ Umschalttaste + Enter bzw. G, Scancodes) an das Sitzungsfenster.
 * **Statustext des Passworts** in den Einstellungen (`Editor::password_status`) folgt
   `PasswordChange::plan` und ist dagegen getestet; *Entfernen* gibt es nur für bestehende
   Profile, *Behalten* nimmt es zurück.
+* **Updates ersetzen das Programm selbst**, statt wie im Latinum-Konzept den Installer zu
+  starten: Fenestra hat keinen Installer, nur ein Zip. Dateien, die Fenestra selbst lädt, tragen
+  keine Markierung „aus dem Internet“; Windows fragt deshalb beim Neustart nicht nach.
+  Debug-Builds und Linux installieren nichts (nur prüfen und anzeigen).
+* **WinHTTP statt einer HTTP-Bibliothek**: TLS und Proxy von Windows, keine weitere
+  Abhängigkeit. Weiterleitungen sind abgeschaltet, damit das Token nie mitreist.
 * **Warnung nach dem Speichern** (ein alter Eintrag ließ sich nicht entfernen): Beim Verbinden
   bleibt sie stehen, und das Hauptfenster wird dann nicht minimiert, damit sie zu sehen ist.

@@ -10,6 +10,8 @@
 
 use std::sync::Arc;
 
+use zeroize::Zeroizing;
+
 use crate::config::Profile;
 use crate::secret::Secret;
 
@@ -29,7 +31,20 @@ pub struct CredentialError(pub String);
 /// The Credential Manager, or one in memory (tests, development on other systems).
 pub trait CredentialStore: Send + Sync + std::fmt::Debug {
     /// The password stored as `target`; `None` when there is none (or it is empty).
-    fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError>;
+    fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
+        match self.read_raw(target)? {
+            None => Ok(None),
+            Some(blob) => match Secret::from_utf16le(&blob) {
+                Some(s) if !s.is_empty() => Ok(Some(s)),
+                Some(_) => Ok(None),
+                None => Err(CredentialError(format!("{target} enthält keinen gültigen Text."))),
+            },
+        }
+    }
+    /// The password stored as `target` as the bytes the entry holds (UTF-16LE when Windows or
+    /// Fenestra wrote it, UTF-8 when another program did); `None` when there is none or it is
+    /// empty. The bytes are wiped when they are dropped.
+    fn read_raw(&self, target: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialError>;
     /// Stores `secret` as `target` with the user name `username`, replacing an existing entry.
     fn write(&self, target: &str, username: &str, secret: &Secret) -> Result<(), CredentialError>;
     /// Removes `target`; a missing entry is no error.
@@ -208,8 +223,12 @@ impl MemoryStore {
 }
 
 impl CredentialStore for MemoryStore {
-    fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
-        Ok(self.lock().get(&target.to_lowercase()).map(|(_, s)| s.clone()).filter(|s| !s.is_empty()))
+    fn read_raw(&self, target: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialError> {
+        Ok(self
+            .lock()
+            .get(&target.to_lowercase())
+            .filter(|(_, s)| !s.is_empty())
+            .map(|(_, s)| Zeroizing::new(s.utf16le())))
     }
 
     fn write(&self, target: &str, username: &str, secret: &Secret) -> Result<(), CredentialError> {
@@ -231,6 +250,8 @@ mod windows {
     };
     use ::windows::core::{PCWSTR, PWSTR};
 
+    use zeroize::Zeroizing;
+
     use super::{CredentialError, CredentialStore};
     use crate::secret::Secret;
 
@@ -244,7 +265,7 @@ mod windows {
     }
 
     impl CredentialStore for WindowsStore {
-        fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
+        fn read_raw(&self, target: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialError> {
             let name = wide(target);
             let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
             // SAFETY: `name` is NUL-terminated and lives during the call; on success `credential`
@@ -254,25 +275,21 @@ mod windows {
                     // SAFETY: `CredReadW` succeeded, so `credential` is valid until `CredFree`;
                     // the blob has `CredentialBlobSize` bytes (or is null when empty). It is
                     // copied, then wiped before it is freed.
-                    let secret = unsafe {
+                    let copy = unsafe {
                         let c = &*credential;
                         let blob: &mut [u8] = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
                             &mut []
                         } else {
                             std::slice::from_raw_parts_mut(c.CredentialBlob, c.CredentialBlobSize as usize)
                         };
-                        let secret = Secret::from_utf16le(blob);
+                        let copy = Zeroizing::new(blob.to_vec());
                         for b in blob.iter_mut() {
                             std::ptr::write_volatile(b, 0);
                         }
                         CredFree(credential.cast_const().cast());
-                        secret
+                        copy
                     };
-                    match secret {
-                        Some(s) if !s.is_empty() => Ok(Some(s)),
-                        Some(_) => Ok(None),
-                        None => Err(CredentialError(format!("{target} enthält keinen gültigen Text."))),
-                    }
+                    Ok((!copy.is_empty()).then_some(copy))
                 }
                 Err(e) if e.code() == ERROR_NOT_FOUND.to_hresult() => Ok(None),
                 Err(e) => Err(CredentialError(e.message())),
@@ -480,8 +497,8 @@ mod tests {
     struct NoDelete(MemoryStore);
 
     impl CredentialStore for NoDelete {
-        fn read(&self, target: &str) -> Result<Option<Secret>, CredentialError> {
-            self.0.read(target)
+        fn read_raw(&self, target: &str) -> Result<Option<Zeroizing<Vec<u8>>>, CredentialError> {
+            self.0.read_raw(target)
         }
         fn write(&self, target: &str, username: &str, secret: &Secret) -> Result<(), CredentialError> {
             self.0.write(target, username, secret)
