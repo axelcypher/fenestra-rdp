@@ -18,7 +18,6 @@ use std::collections::VecDeque;
 use std::io::{BufRead as _, BufReader, ErrorKind, Read, Write as _};
 use std::net::{TcpStream, ToSocketAddrs as _};
 use std::path::PathBuf;
-use std::process::{Child, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -27,6 +26,7 @@ use zeroize::Zeroizing;
 
 use crate::args::{ARGS_FROM_STDIN, redact};
 use crate::config::ToolbarMode;
+use crate::freerdp::{Process, Started};
 use crate::platform::{self, Candidate, Hwnd, Shortcut};
 
 /// How often the watcher looks at the process and its window.
@@ -40,6 +40,9 @@ pub const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many lines of FreeRDP's output are kept for the error details.
 const LOG_LINES: usize = 200;
+
+/// How often the watcher tries to give a window of FreeRDP Fenestra's identity before it gives up.
+const ADOPT_TRIES: u8 = 3;
 
 /// How often the toolbar is put back on top while it is shown (another topmost window, such as
 /// the full-screen session itself, may have moved above it).
@@ -114,6 +117,8 @@ pub struct State {
     /// How many times FreeRDP was started (1 + reconnections).
     pub starts: u32,
     requests: Vec<Request>,
+    /// Whether a shortcut is being typed ([`Control::toggle_fullscreen`]).
+    typing: bool,
 }
 
 impl State {
@@ -177,10 +182,32 @@ impl Control {
         self.shortcut(Shortcut::Grab);
     }
 
+    /// Sends `shortcut` on a thread of its own ([`platform::send_shortcut`] waits between the
+    /// keys); a second click while one is being typed is ignored, so the keys never mix. A
+    /// shortcut that could not be sent is noted in the log.
     fn shortcut(&self, shortcut: Shortcut) {
-        let window = self.state().window;
-        if let Some(w) = window.filter(|w| !w.minimized) {
-            platform::send_shortcut(w.hwnd, shortcut);
+        let target = {
+            let mut s = self.state();
+            match (s.window.filter(|w| !w.minimized), s.pid) {
+                (Some(w), Some(pid)) if !s.typing => {
+                    s.typing = true;
+                    Some((w.hwnd, pid))
+                }
+                _ => None,
+            }
+        };
+        let Some((hwnd, pid)) = target else { return };
+        let control = self.clone();
+        let typing = std::thread::Builder::new().name("fenestra-shortcut".into()).spawn(move || {
+            let result = platform::send_shortcut(hwnd, pid, shortcut);
+            let mut s = control.state();
+            s.typing = false;
+            if let Err(e) = result {
+                s.push_log(&e);
+            }
+        });
+        if typing.is_err() {
+            self.state().typing = false;
         }
     }
 
@@ -217,8 +244,7 @@ pub struct Launch {
     pub payload: Payload,
     /// Host and port checked before FreeRDP starts; `None` skips the check (gateway, proxy).
     pub reach: Option<(String, u16)>,
-    /// The title of the session window ([`crate::args::window_title`]): FreeRDP's own title only
-    /// has to start with it, a `/t:` of the profile must match exactly.
+    /// The title of the session window ([`crate::args::window_title`]), matched exactly.
     pub title: String,
 }
 
@@ -258,6 +284,7 @@ impl Session {
             toolbar_shown: false,
             starts: 0,
             requests: Vec::new(),
+            typing: false,
         }));
         let control = Control { state, notify };
         let watcher = Watcher {
@@ -320,38 +347,26 @@ pub fn reachable(host: &str, port: u16, timeout: Duration) -> Result<(), String>
 }
 
 /// Starts FreeRDP and hands it the arguments; its output goes to the log of `control`.
-fn launch(program: &std::path::Path, payload: &Payload, control: &Control) -> Result<Child, String> {
+fn launch(program: &std::path::Path, payload: &Payload, control: &Control) -> Result<Box<dyn Process>, String> {
     let text = payload()?;
-    let mut child = crate::freerdp::command(program)
-        .arg(ARGS_FROM_STDIN)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
+    let Started { process, mut stdin, stdout, stderr } = crate::freerdp::start(program, &[ARGS_FROM_STDIN])
         .map_err(|e| format!("{} lässt sich nicht starten: {e}", program.display()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        // Closing stdin ends the arguments (FreeRDP reads to the end of the input).
-        if let Err(e) = stdin.write_all(text.as_bytes()).and_then(|()| stdin.flush()) {
-            control.state().push_log(&format!("Die Argumente ließen sich nicht übergeben: {e}"));
-        }
+    if let Err(e) = stdin.write_all(text.as_bytes()).and_then(|()| stdin.flush()) {
+        control.state().push_log(&format!("Die Argumente ließen sich nicht übergeben: {e}"));
     }
+    // Closing stdin ends the arguments (FreeRDP reads to the end of the input).
+    drop(stdin);
     drop(text);
-    for stream in [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for stream in [stdout, stderr] {
         let log = control.clone();
         let _ = std::thread::Builder::new().name("fenestra-log".into()).spawn(move || read_log(stream, &log));
     }
     let mut state = control.state();
-    state.pid = Some(child.id());
+    state.pid = Some(process.id());
     state.starts += 1;
     state.phase = Phase::Starting;
     state.window = None;
-    Ok(child)
+    Ok(process)
 }
 
 /// Reads FreeRDP's output into the log line by line until the stream ends; a line that is not
@@ -386,6 +401,11 @@ struct Tick {
     reconnect: bool,
     placed: Option<(i32, i32)>,
     raised: Option<Instant>,
+    /// FreeRDP's windows already given Fenestra's identity ([`platform::adopt_window`]), or
+    /// given up on after [`ADOPT_TRIES`] failures.
+    adopted: Vec<Hwnd>,
+    /// FreeRDP's windows whose adoption failed so far, with the number of failures.
+    failed: Vec<(Hwnd, u8)>,
 }
 
 impl Watcher {
@@ -403,7 +423,7 @@ impl Watcher {
     /// Checks that the computer answers (unless a gateway is in between) and starts FreeRDP.
     /// `Err` says how the session ends instead: disconnected in the meantime (`true`, FreeRDP is
     /// not started) or with an error (the computer does not answer, FreeRDP does not start).
-    fn check_and_launch(&self) -> Result<Child, (bool, Option<String>)> {
+    fn check_and_launch(&self) -> Result<Box<dyn Process>, (bool, Option<String>)> {
         if let Some((host, port)) = self.reach.clone() {
             {
                 let mut s = self.control.state();
@@ -443,11 +463,11 @@ impl Watcher {
         asked
     }
 
-    fn run(self, mut child: Child) {
+    fn run(self, mut child: Box<dyn Process>) {
         let mut t = Tick::default();
         loop {
             match child.try_wait() {
-                Ok(Some(status)) => {
+                Ok(Some(code)) => {
                     if t.reconnect {
                         t = Tick::default();
                         self.hide_toolbar();
@@ -460,12 +480,12 @@ impl Watcher {
                             Err((by_user, error)) => return self.end(None, by_user, error),
                         }
                     }
-                    return self.end(status.code(), t.by_user, None);
+                    return self.end(code, t.by_user, None);
                 }
                 Ok(None) => {}
                 Err(e) => return self.end(None, t.by_user, Some(e.to_string())),
             }
-            self.handle_requests(&mut child, &mut t);
+            self.handle_requests(child.as_mut(), &mut t);
             if let Some(asked) = t.close_asked
                 && asked.elapsed() > CLOSE_GRACE
             {
@@ -476,7 +496,7 @@ impl Watcher {
         }
     }
 
-    fn handle_requests(&self, child: &mut Child, t: &mut Tick) {
+    fn handle_requests(&self, child: &mut dyn Process, t: &mut Tick) {
         let (requests, window, pid) = {
             let mut s = self.control.state();
             (std::mem::take(&mut s.requests), s.window, s.pid)
@@ -504,7 +524,9 @@ impl Watcher {
 
     fn watch_window(&self, t: &mut Tick) {
         let Some(pid) = self.control.state().pid else { return };
-        let window = platform::pick_session_window(&platform::session_candidates(pid, &self.title));
+        let candidates = platform::session_candidates(pid, &self.title);
+        self.adopt_windows(&candidates, t);
+        let window = platform::pick_session_window(&candidates);
         let event = {
             let mut s = self.control.state();
             let moved = s.window.map(|w| (w.client, w.minimized)) != window.map(|w| (w.client, w.minimized));
@@ -521,6 +543,51 @@ impl Watcher {
         }
         if self.toolbar_enabled {
             self.place_toolbar(pid, window, t);
+        }
+    }
+
+    /// Gives every new window of FreeRDP (session, dialogs, one per monitor) Fenestra's icon and
+    /// identity in the taskbar ([`Self::adopt_with`]).
+    fn adopt_windows(&self, candidates: &[Candidate], t: &mut Tick) {
+        self.adopt_with(candidates, t, platform::adopt_window, platform::is_window);
+    }
+
+    /// Gives every window of FreeRDP Fenestra's icon and identity once (`adopt`), with up to
+    /// [`ADOPT_TRIES`] tries a tick apart. Only the last failure goes to the log, and only while
+    /// the window still exists (`exists`): a dialog that closed in between is no error.
+    fn adopt_with(
+        &self,
+        candidates: &[Candidate],
+        t: &mut Tick,
+        adopt: impl Fn(Hwnd) -> Result<(), String>,
+        exists: impl Fn(Hwnd) -> bool,
+    ) {
+        let open = |h: Hwnd| candidates.iter().any(|c| c.hwnd == h);
+        t.adopted.retain(|h| open(*h));
+        t.failed.retain(|(h, _)| open(*h));
+        for c in candidates {
+            if t.adopted.contains(&c.hwnd) {
+                continue;
+            }
+            let error = adopt(c.hwnd).err();
+            let failures = match (&error, t.failed.iter_mut().find(|(h, _)| *h == c.hwnd)) {
+                (None, _) => 0,
+                (Some(_), Some((_, n))) => {
+                    *n += 1;
+                    *n
+                }
+                (Some(_), None) => {
+                    t.failed.push((c.hwnd, 1));
+                    1
+                }
+            };
+            if error.is_none() || failures >= ADOPT_TRIES {
+                t.failed.retain(|(h, _)| *h != c.hwnd);
+                t.adopted.push(c.hwnd);
+            }
+            if let Some(e) = error.filter(|_| failures >= ADOPT_TRIES && exists(c.hwnd)) {
+                self.control.state().push_log(&e);
+            }
         }
     }
 
@@ -604,10 +671,8 @@ mod tests {
         script
     }
 
-    /// I1-N5: a line in the ANSI code page does not end the log.
-    #[test]
-    fn a_line_that_is_not_utf8_does_not_end_the_log() {
-        let state = State {
+    fn idle_state() -> State {
+        State {
             phase: Phase::Starting,
             window: None,
             pid: None,
@@ -617,8 +682,124 @@ mod tests {
             toolbar_shown: false,
             starts: 0,
             requests: Vec::new(),
+            typing: false,
+        }
+    }
+
+    fn control_of(state: State) -> Control {
+        Control { state: Arc::new(Mutex::new(state)), notify: Arc::new(|_| {}) }
+    }
+
+    fn session_window(hwnd: Hwnd, minimized: bool) -> Candidate {
+        Candidate {
+            hwnd,
+            client: crate::platform::Rect::new(0, 0, 800, 600),
+            minimized,
+            fullscreen: false,
+            titled: true,
+        }
+    }
+
+    /// Waits until no shortcut is being typed any more (the thread of `Control::shortcut`).
+    fn wait_until_typed(control: &Control) {
+        let since = Instant::now();
+        while control.state().typing {
+            assert!(since.elapsed() < Duration::from_secs(5), "the shortcut thread did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_shortcut_needs_an_open_session_window() {
+        for (window, pid) in
+            [(None, Some(7)), (Some(session_window(1, true)), Some(7)), (Some(session_window(1, false)), None)]
+        {
+            let control = control_of(State { window, pid, ..idle_state() });
+            control.toggle_fullscreen();
+            let s = control.state();
+            assert!(!s.typing && s.log.is_empty(), "{window:?} {pid:?}");
+        }
+    }
+
+    #[test]
+    fn a_shortcut_is_typed_on_a_thread_and_a_failure_is_logged() {
+        let control = control_of(State { window: Some(session_window(1, false)), pid: Some(7), ..idle_state() });
+        control.toggle_fullscreen();
+        wait_until_typed(&control);
+        // Outside Windows there are no shortcuts: the error ends up in the log.
+        let log: Vec<String> = control.state().log.iter().cloned().collect();
+        assert_eq!(log, ["Tastenkürzel gibt es nur unter Windows."]);
+    }
+
+    #[test]
+    fn a_second_click_while_typing_is_ignored() {
+        let control =
+            control_of(State { window: Some(session_window(1, false)), pid: Some(7), typing: true, ..idle_state() });
+        control.toggle_grab();
+        std::thread::sleep(Duration::from_millis(50));
+        let s = control.state();
+        assert!(s.typing && s.log.is_empty());
+    }
+
+    #[test]
+    fn every_window_of_freerdp_is_adopted_once() {
+        let watcher = Watcher {
+            control: control_of(idle_state()),
+            program: PathBuf::new(),
+            payload: Box::new(|| Ok(Zeroizing::new(String::new()))),
+            reach: None,
+            title: "Test - Fenestra".to_owned(),
+            toolbar_enabled: false,
         };
-        let control = Control { state: Arc::new(Mutex::new(state)), notify: Arc::new(|_| {}) };
+        let mut t = Tick::default();
+        let dialog = Candidate { titled: false, ..session_window(1, false) };
+        watcher.adopt_windows(&[dialog], &mut t);
+        assert_eq!(t.adopted, [1]);
+        watcher.adopt_windows(&[dialog, session_window(2, false)], &mut t);
+        assert_eq!(t.adopted, [1, 2]);
+        // The dialog closed: it is forgotten, the session window stays adopted.
+        watcher.adopt_windows(&[session_window(2, false)], &mut t);
+        assert_eq!(t.adopted, [2]);
+        assert!(watcher.control.state().log.is_empty());
+    }
+
+    /// VT1-N6: a failed adoption is tried again; only the last failure of a window that still
+    /// exists goes to the log, once.
+    #[test]
+    fn a_failed_adoption_is_retried_and_only_the_last_failure_is_logged() {
+        let watcher = Watcher {
+            control: control_of(idle_state()),
+            program: PathBuf::new(),
+            payload: Box::new(|| Ok(Zeroizing::new(String::new()))),
+            reach: None,
+            title: "Test - Fenestra".to_owned(),
+            toolbar_enabled: false,
+        };
+        let windows = [session_window(1, false), session_window(2, false), session_window(3, false)];
+        let calls = std::cell::RefCell::new(Vec::new());
+        // Window 1 succeeds on the second try, 2 never (but exists), 3 never (and closed).
+        let adopt = |h: Hwnd| {
+            calls.borrow_mut().push(h);
+            let tries = calls.borrow().iter().filter(|c| **c == h).count();
+            if h == 1 && tries == 2 { Ok(()) } else { Err(format!("Fenster {h} nicht zugeordnet")) }
+        };
+        let exists = |h: Hwnd| h != 3;
+        let mut t = Tick::default();
+        for _ in 0..5 {
+            watcher.adopt_with(&windows, &mut t, adopt, exists);
+        }
+        assert_eq!(t.adopted, [1, 2, 3]);
+        assert!(t.failed.is_empty());
+        let tries = |h: Hwnd| calls.borrow().iter().filter(|c| **c == h).count();
+        assert_eq!((tries(1), tries(2), tries(3)), (2, usize::from(ADOPT_TRIES), usize::from(ADOPT_TRIES)));
+        let log: Vec<String> = watcher.control.state().log.iter().cloned().collect();
+        assert_eq!(log, ["Fenster 2 nicht zugeordnet"]);
+    }
+
+    /// I1-N5: a line in the ANSI code page does not end the log.
+    #[test]
+    fn a_line_that_is_not_utf8_does_not_end_the_log() {
+        let control = control_of(idle_state());
         read_log(&b"Fehler \xe4\ndanach /p:geheim\n"[..], &control);
         let log: Vec<String> = control.state().log.iter().cloned().collect();
         assert_eq!(log.len(), 2, "{log:?}");
@@ -627,7 +808,7 @@ mod tests {
     }
 
     fn launch(program: impl Into<PathBuf>, payload: Payload) -> Launch {
-        Launch { program: program.into(), payload, reach: None, title: platform::SESSION_TITLE.to_owned() }
+        Launch { program: program.into(), payload, reach: None, title: "Test - Fenestra".to_owned() }
     }
 
     fn wait_end(control: &Control) -> Ending {

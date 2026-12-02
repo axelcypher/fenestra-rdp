@@ -69,12 +69,15 @@ impl Options {
 
 /// Opens the main window and runs until it closes.
 pub fn run(options: Options) -> eframe::Result<()> {
+    let icon = app_icon();
+    // Before the first window: FreeRDP's windows join Fenestra's taskbar button.
+    platform::set_app_identity(&icon.rgba, icon.width, icon.height);
     let viewport = egui::ViewportBuilder::default()
         .with_title("Fenestra")
         .with_app_id("fenestra")
         .with_inner_size([800.0, 620.0])
         .with_min_inner_size([600.0, 420.0])
-        .with_icon(Arc::new(app_icon()));
+        .with_icon(Arc::new(icon));
     let native = eframe::NativeOptions { viewport, centered: true, ..eframe::NativeOptions::default() };
     eframe::run_native("Fenestra", native, Box::new(move |cc| Ok(Box::new(App::new(cc, options)))))
 }

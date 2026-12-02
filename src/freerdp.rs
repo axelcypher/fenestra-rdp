@@ -1,9 +1,9 @@
 //! Finding and asking `freerdp-sdl3.exe`: where it is, which version it has, which monitors it
 //! sees.
 
-use std::io::Read as _;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::monitors::{self, Monitor};
@@ -34,6 +34,71 @@ fn hide_console(cmd: &mut Command) {
 
 #[cfg(not(windows))]
 fn hide_console(_cmd: &mut Command) {}
+
+/// A started FreeRDP: what the watcher needs of the process.
+pub trait Process: Send {
+    /// The process id.
+    fn id(&self) -> u32;
+    /// `Some(code)` once the process has ended (`code` is `None` when it has none, such as after
+    /// a signal elsewhere than on Windows), `None` while it runs.
+    fn try_wait(&mut self) -> io::Result<Option<Option<i32>>>;
+    /// Stops the process; an ended process counts as stopped.
+    fn kill(&mut self) -> io::Result<()>;
+}
+
+impl Process for Child {
+    fn id(&self) -> u32 {
+        Child::id(self)
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<Option<i32>>> {
+        Ok(Child::try_wait(self)?.map(|status| status.code()))
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        Child::kill(self)
+    }
+}
+
+/// A started FreeRDP with its standard streams.
+pub struct Started {
+    pub process: Box<dyn Process>,
+    pub stdin: Box<dyn Write + Send>,
+    pub stdout: Box<dyn Read + Send>,
+    pub stderr: Box<dyn Read + Send>,
+}
+
+impl std::fmt::Debug for Started {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Started").field("pid", &self.process.id()).finish_non_exhaustive()
+    }
+}
+
+/// Starts `program args` for a session: without a console window, with its standard streams
+/// piped. On Windows the process carries Fenestra's identity in the taskbar from its start
+/// (`platform::spawn_as_fenestra`, only on Windows), so no window of FreeRDP ever gets a taskbar
+/// button of its own; `std::process::Command` cannot hand that over.
+pub fn start(program: &Path, args: &[&str]) -> io::Result<Started> {
+    #[cfg(windows)]
+    {
+        crate::platform::spawn_as_fenestra(program, args)
+    }
+    #[cfg(not(windows))]
+    {
+        let mut child =
+            command(program).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let missing = || io::Error::other("a standard stream of the child is missing");
+        let stdin = child.stdin.take().ok_or_else(missing)?;
+        let stdout = child.stdout.take().ok_or_else(missing)?;
+        let stderr = child.stderr.take().ok_or_else(missing)?;
+        Ok(Started {
+            process: Box::new(child),
+            stdin: Box::new(stdin),
+            stdout: Box::new(stdout),
+            stderr: Box::new(stderr),
+        })
+    }
+}
 
 /// The program Fenestra starts: the configured path, else `freerdp-sdl3.exe` next to Fenestra,
 /// else the first one in `PATH`. `None` when none of them exists.

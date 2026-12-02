@@ -1,6 +1,16 @@
 //! The Windows calls of [`super`].
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use std::io;
+use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HWND, LPARAM, POINT, PROPERTYKEY, RECT, SetHandleInformation,
+    WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
@@ -8,20 +18,35 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
+use windows::Win32::Storage::EnhancedStorage::{
+    PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand, PKEY_AppUserModel_RelaunchDisplayNameResource,
+};
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Threading::{
+    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROCESS_INFORMATION, STARTF_TITLEISAPPID, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
+};
+use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_SCANCODE, SendInput,
 };
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{SHStrDupW, SetCurrentProcessExplicitAppUserModelID};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_TOPMOST, InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, MB_ICONERROR,
-    MB_OK, MessageBoxW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
-    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    CreateIcon, EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOPMOST, ICON_BIG, ICON_SMALL, InternalGetWindowText, IsIconic, IsWindow,
+    IsWindowVisible, MB_ICONERROR, MB_OK, MessageBoxW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindowAsync, WM_CLOSE, WM_SETICON, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
-use super::{Candidate, Hwnd, RIGHT_SHIFT_SCAN, Rect, Shortcut};
+use super::{Candidate, Hwnd, Rect, Shortcut};
+use crate::freerdp::{Process, Started};
 
 fn hwnd(h: Hwnd) -> HWND {
     HWND(h as *mut core::ffi::c_void)
@@ -32,9 +57,11 @@ fn number(h: HWND) -> Hwnd {
 }
 
 /// The title of `h`, read without a message to the window's thread (`InternalGetWindowText`;
-/// `GetWindowTextW` would send `WM_GETTEXT` to our own windows and wait for the UI thread).
-fn title_of(h: HWND) -> Vec<u16> {
-    let mut buf = [0u16; 256];
+/// `GetWindowTextW` would send `WM_GETTEXT` to our own windows and wait for the UI thread). The
+/// buffer holds a title of `expected` UTF-16 units and more ([`super::title_capacity`]), so that an
+/// exact comparison works for a title of any length.
+fn title_of(h: HWND, expected: usize) -> Vec<u16> {
+    let mut buf = vec![0u16; super::title_capacity(expected)];
     // SAFETY: `buf` is a valid buffer; the call writes at most its length and returns the count.
     let len = unsafe { InternalGetWindowText(h, &mut buf) };
     let len = usize::try_from(len).unwrap_or(0).min(buf.len());
@@ -95,6 +122,7 @@ fn monitor_rect(h: HWND) -> Option<Rect> {
 /// The windows of the FreeRDP process `pid`; `titled` when the title is the session's
 /// ([`super::is_session_title`]).
 pub fn session_candidates(pid: u32, title: &str) -> Vec<Candidate> {
+    let expected = title.encode_utf16().count();
     windows_of(pid)
         .into_iter()
         .filter_map(|h| {
@@ -102,7 +130,7 @@ pub fn session_candidates(pid: u32, title: &str) -> Vec<Candidate> {
             let minimized = unsafe { IsIconic(h) }.as_bool();
             let client = if minimized { Rect::default() } else { client_rect(h)? };
             let fullscreen = !minimized && monitor_rect(h).is_some_and(|m| m == client);
-            let titled = super::is_session_title(&String::from_utf16_lossy(&title_of(h)), title);
+            let titled = super::is_session_title(&String::from_utf16_lossy(&title_of(h, expected)), title);
             Some(Candidate { hwnd: number(h), client, minimized, fullscreen, titled })
         })
         .collect()
@@ -157,16 +185,309 @@ fn key(scan: u16, up: bool) -> INPUT {
     }
 }
 
-/// Sends FreeRDP's shortcut to the session window `h`: brings it to the foreground (the click on
-/// the toolbar did not take it away, the toolbar never activates) and types right Shift + key.
-pub fn send_shortcut(h: Hwnd, shortcut: Shortcut) {
-    // SAFETY: SetForegroundWindow accepts any handle; it may refuse, then the keys go to the
-    // window in the foreground, which is the session window when the toolbar is shown.
-    let _ = unsafe { SetForegroundWindow(hwnd(h)) };
-    let scan = shortcut.scan_code();
-    let inputs = [key(RIGHT_SHIFT_SCAN, false), key(scan, false), key(scan, true), key(RIGHT_SHIFT_SCAN, true)];
+/// Types one key event (scan code, down or up).
+fn send_key(scan: u16, up: bool) {
+    let inputs = [key(scan, up)];
     // SAFETY: `inputs` is a valid slice of INPUT structures of the size passed.
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+/// Sends FreeRDP's shortcut to the session of the FreeRDP process `pid`: brings its window `h` to
+/// the foreground if another program is there (the click on the toolbar does not take it away,
+/// the toolbar never activates), waits up to [`super::FOREGROUND_WAIT`] for it, and then types
+/// right Shift + key with [`super::KEY_GAP`] between the events ([`super::type_shortcut`]).
+/// Blocks for three pauses (150 ms), plus the wait for the foreground, so it runs on a thread of
+/// its own.
+///
+/// Sends nothing while another program is in the foreground, so that the keys never reach it;
+/// once right Shift is down it is always released again.
+pub fn send_shortcut(h: Hwnd, pid: u32, shortcut: Shortcut) -> Result<(), String> {
+    if foreground_pid() != Some(pid) {
+        // SAFETY: SetForegroundWindow accepts any handle; Windows may refuse it.
+        let _ = unsafe { SetForegroundWindow(hwnd(h)) };
+        let since = Instant::now();
+        while foreground_pid() != Some(pid) {
+            if since.elapsed() > super::FOREGROUND_WAIT {
+                return Err(
+                    "Die Sitzung ließ sich nicht in den Vordergrund holen; das Tastenkürzel wurde nicht gesendet."
+                        .to_owned(),
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    super::type_shortcut(
+        shortcut.scan_code(),
+        send_key,
+        || std::thread::sleep(super::KEY_GAP),
+        || foreground_pid() == Some(pid),
+    )
+}
+
+/// Fenestra's icon as a Windows icon, made once by [`set_app_identity`]; kept until Fenestra ends
+/// (icons are shared by all programs of the session, FreeRDP's windows show it).
+static ICON: OnceLock<isize> = OnceLock::new();
+
+/// Takes [`super::APP_ID`] for this process and makes Fenestra's icon (RGBA, `width` × `height`)
+/// for FreeRDP's windows. Called once before the first window opens.
+pub fn set_app_identity(rgba: &[u8], width: u32, height: u32) {
+    let id = HSTRING::from(super::APP_ID);
+    // SAFETY: `id` lives until the call returns; a refusal leaves Windows' own grouping.
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&id) };
+    if let Some(icon) = create_icon(rgba, width, height) {
+        let _ = ICON.set(icon);
+    }
+}
+
+/// A 32-bit icon from RGBA pixels ([`super::icon_bits`]).
+fn create_icon(rgba: &[u8], width: u32, height: u32) -> Option<isize> {
+    let (bgra, mask) = super::icon_bits(rgba, width, height)?;
+    let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+    // SAFETY: both buffers have the sizes CreateIcon reads for a 32-bit icon of w × h pixels.
+    let icon = unsafe { CreateIcon(None, w, h, 1, 32, mask.as_ptr(), bgra.as_ptr()) }.ok()?;
+    Some(icon.0 as isize)
+}
+
+/// COM for the calls of one function on this thread; uninitialized again when dropped if this
+/// call initialized it.
+struct Com(bool);
+
+impl Com {
+    fn init() -> Self {
+        // SAFETY: plain initialization for this thread; an apartment of another kind already set
+        // up (RPC_E_CHANGED_MODE) is left as it is.
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        Self(initialized)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: balances the successful CoInitializeEx of `init` on the same thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Sets the text property `key` of a window's property store.
+fn set_text(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -> windows::core::Result<()> {
+    let wide = HSTRING::from(value);
+    // SAFETY: SHStrDupW copies the string into memory from CoTaskMemAlloc, which PropVariantClear
+    // frees below.
+    let copy = unsafe { SHStrDupW(&wide) }?;
+    let mut value = PROPVARIANT::default();
+    // SAFETY: writes type and string of a zeroed PROPVARIANT (plain data, nothing to drop); the
+    // PROPVARIANT owns the copy from here on.
+    unsafe {
+        (*value.Anonymous.Anonymous).vt = VT_LPWSTR;
+        (*value.Anonymous.Anonymous).Anonymous.pwszVal = copy;
+    }
+    // SAFETY: key and value are valid for the call; the store keeps its own copy.
+    let result = unsafe { store.SetValue(key, &raw const value) };
+    // SAFETY: frees the copy; `value` is not used afterwards.
+    let _ = unsafe { PropVariantClear(&raw mut value) };
+    result
+}
+
+/// `"<path of fenestra.exe>"`, what a pinned session window starts.
+fn relaunch_command() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    Some(format!("\"{}\"", exe.display()))
+}
+
+/// Makes the FreeRDP window `h` look like Fenestra's in the taskbar: [`super::APP_ID`] (its
+/// button joins Fenestra's), Fenestra as what pinning it starts, and Fenestra's icon.
+///
+/// The properties are not removed when the window closes (Microsoft asks for that to free them):
+/// FreeRDP closes its windows itself, and removing them before Fenestra asks it to close would
+/// show FreeRDP's own button for a moment. What stays is a few bytes per window.
+pub fn adopt_window(h: Hwnd) -> Result<(), String> {
+    let h = hwnd(h);
+    if let Some(&icon) = ICON.get() {
+        for size in [ICON_SMALL, ICON_BIG] {
+            // SAFETY: posting WM_SETICON with our icon to a window of another process; the icon
+            // lives until Fenestra ends. Posted, so a hanging FreeRDP cannot hold the watcher.
+            let _ = unsafe { PostMessageW(Some(h), WM_SETICON, WPARAM(size as usize), LPARAM(icon)) };
+        }
+    }
+    let _com = Com::init();
+    let named = || -> windows::core::Result<()> {
+        // SAFETY: SHGetPropertyStoreForWindow accepts any window handle and fails for a vanished
+        // one; COM is initialized above and outlives the store.
+        let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(h) }?;
+        if let Some(command) = relaunch_command() {
+            set_text(&store, &PKEY_AppUserModel_RelaunchCommand, &command)?;
+            set_text(&store, &PKEY_AppUserModel_RelaunchDisplayNameResource, super::APP_NAME)?;
+        }
+        set_text(&store, &PKEY_AppUserModel_ID, super::APP_ID)
+    };
+    named().map_err(|e| format!("Das Fenster von FreeRDP ließ sich nicht Fenestra zuordnen: {e}"))
+}
+
+/// A FreeRDP process started by [`spawn_as_fenestra`].
+#[derive(Debug)]
+struct AppProcess {
+    handle: OwnedHandle,
+    pid: u32,
+}
+
+impl AppProcess {
+    fn raw(&self) -> HANDLE {
+        HANDLE(self.handle.as_raw_handle())
+    }
+}
+
+impl Process for AppProcess {
+    fn id(&self) -> u32 {
+        self.pid
+    }
+
+    fn try_wait(&mut self) -> io::Result<Option<Option<i32>>> {
+        // SAFETY: the handle is the process handle `self` owns; a timeout of 0 only polls.
+        let event = unsafe { WaitForSingleObject(self.raw(), 0) };
+        if event == WAIT_TIMEOUT {
+            return Ok(None);
+        }
+        if event != WAIT_OBJECT_0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut code = 0u32;
+        // SAFETY: as above; `code` is a valid place for the exit code.
+        unsafe { GetExitCodeProcess(self.raw(), &raw mut code) }.map_err(io_error)?;
+        // As `ExitStatus::code` on Windows: the 32 bits as they are.
+        Ok(Some(Some(i32::from_ne_bytes(code.to_ne_bytes()))))
+    }
+
+    fn kill(&mut self) -> io::Result<()> {
+        // SAFETY: as in `try_wait`; terminating an ended process fails, which counts as done.
+        match unsafe { TerminateProcess(self.raw(), 1) } {
+            Ok(()) => Ok(()),
+            Err(_) if self.try_wait()?.is_some() => Ok(()),
+            Err(e) => Err(io_error(e)),
+        }
+    }
+}
+
+/// A Windows error as an `io::Error` with its Win32 code (`HRESULT_FROM_WIN32` undone), so that its
+/// kind and its message are the usual ones (a missing program is `NotFound`).
+fn io_error(e: windows::core::Error) -> io::Error {
+    let code = u32::from_ne_bytes(e.code().0.to_ne_bytes());
+    match i32::try_from(code & 0xFFFF) {
+        Ok(win32) if code & 0xFFFF_0000 == 0x8007_0000 => io::Error::from_raw_os_error(win32),
+        _ => io::Error::other(e.message()),
+    }
+}
+
+/// A process attribute list, deleted when dropped (the buffer it lives in must outlive it).
+struct AttributeList(LPPROC_THREAD_ATTRIBUTE_LIST);
+
+impl Drop for AttributeList {
+    fn drop(&mut self) {
+        // SAFETY: the list was initialized by InitializeProcThreadAttributeList and its buffer
+        // is still alive (declared before this guard).
+        unsafe { DeleteProcThreadAttributeList(self.0) };
+    }
+}
+
+/// `text` as a NUL-terminated UTF-16 string; an inner NUL would cut it short, so it is refused.
+fn wide_z(text: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = text.encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Der Text enthält ein NUL-Zeichen."));
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+/// Starts `program args` with its standard streams piped and without a console window
+/// (`CREATE_NO_WINDOW`), as `std::process::Command` would, and hands it [`super::APP_ID`] from its
+/// start (`STARTF_TITLEISAPPID`, `lpTitle`): every window FreeRDP opens joins Fenestra's taskbar
+/// button at once, before [`adopt_window`] gets to it, so no button of FreeRDP flashes up.
+///
+/// Only the three pipe ends are inherited (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), never another
+/// inheritable handle that a different thread of Fenestra holds at that moment (a query of
+/// [`crate::freerdp::query`] keeping FreeRDP's pipe open would never see its end). The other way
+/// round, a query started in the same instant may inherit an end of these pipes; that only
+/// delays the end of FreeRDP's log by that query (at most ten seconds).
+pub fn spawn_as_fenestra(program: &Path, args: &[&str]) -> io::Result<Started> {
+    let (stdin_child, stdin) = io::pipe()?;
+    let (stdout, stdout_child) = io::pipe()?;
+    let (stderr, stderr_child) = io::pipe()?;
+    let handles = [
+        HANDLE(stdin_child.as_raw_handle()),
+        HANDLE(stdout_child.as_raw_handle()),
+        HANDLE(stderr_child.as_raw_handle()),
+    ];
+    for h in handles {
+        // SAFETY: `h` is an open pipe handle this function owns; only its inherit flag changes.
+        unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAG_INHERIT) }.map_err(io_error)?;
+    }
+    let mut size = 0usize;
+    // SAFETY: only asks for the size of a list with one attribute; this first call fails by
+    // design (ERROR_INSUFFICIENT_BUFFER) and sets `size`.
+    let _ = unsafe { InitializeProcThreadAttributeList(None, 1, None, &raw mut size) };
+    let mut buffer = vec![0u64; size.div_ceil(size_of::<u64>())];
+    let list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast());
+    // SAFETY: `buffer` holds at least `size` bytes, aligned for the list.
+    unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &raw mut size) }.map_err(io_error)?;
+    let _list = AttributeList(list);
+    // SAFETY: the list is initialized; `handles` is declared before the guard, so the array the
+    // attribute points to lives until the list is deleted.
+    unsafe {
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            Some(handles.as_ptr().cast()),
+            size_of_val(&handles),
+            None,
+            None,
+        )
+    }
+    .map_err(io_error)?;
+    let application = wide_z(program.as_os_str())?;
+    let mut command = wide_z(super::command_line(&program.to_string_lossy(), args).as_ref())?;
+    let mut app_id = wide_z(super::APP_ID.as_ref())?;
+    let mut info = STARTUPINFOEXW::default();
+    info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+    info.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_TITLEISAPPID;
+    info.StartupInfo.lpTitle = PWSTR(app_id.as_mut_ptr());
+    info.StartupInfo.hStdInput = handles[0];
+    info.StartupInfo.hStdOutput = handles[1];
+    info.StartupInfo.hStdError = handles[2];
+    info.lpAttributeList = list;
+    let mut started = PROCESS_INFORMATION::default();
+    // SAFETY: every string is NUL-terminated and lives until the call returns, the command line
+    // is writable as CreateProcessW requires, `info` is a complete STARTUPINFOEXW (hence
+    // EXTENDED_STARTUPINFO_PRESENT) and `started` receives the handles.
+    unsafe {
+        CreateProcessW(
+            PCWSTR(application.as_ptr()),
+            Some(PWSTR(command.as_mut_ptr())),
+            None,
+            None,
+            true,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
+            None,
+            PCWSTR::null(),
+            &raw const info.StartupInfo,
+            &raw mut started,
+        )
+    }
+    .map_err(io_error)?;
+    // SAFETY: the thread handle belongs to this function and is not needed.
+    let _ = unsafe { CloseHandle(started.hThread) };
+    // SAFETY: the process handle belongs to this function; OwnedHandle closes it.
+    let handle = unsafe { OwnedHandle::from_raw_handle(started.hProcess.0) };
+    // The child has its own copies now; closing ours lets FreeRDP see the end of its input.
+    drop((stdin_child, stdout_child, stderr_child));
+    Ok(Started {
+        process: Box::new(AppProcess { handle, pid: started.dwProcessId }),
+        stdin: Box::new(stdin),
+        stdout: Box::new(stdout),
+        stderr: Box::new(stderr),
+    })
 }
 
 /// A visible or hidden top-level window of this process titled exactly `title`.
@@ -186,7 +507,7 @@ pub fn own_window(title: &str) -> Option<Hwnd> {
         if owner != search.pid {
             return BOOL(1);
         }
-        if title_of(h) == search.title {
+        if title_of(h, search.title.len()) == search.title {
             search.found = Some(h);
             return BOOL(0);
         }
@@ -326,4 +647,58 @@ pub fn double_click_time() -> Option<f64> {
     // SAFETY: GetDoubleClickTime takes no arguments and only reads a setting of the user.
     let ms = unsafe { GetDoubleClickTime() };
     (ms > 0).then(|| f64::from(ms) / 1000.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read as _, Write as _};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// `sort.exe`, which every Windows has: it reads its input to the end and prints it sorted.
+    fn sort() -> PathBuf {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        PathBuf::from(root).join("System32").join("sort.exe")
+    }
+
+    fn wait_for_end(process: &mut dyn Process) -> Option<i32> {
+        let since = Instant::now();
+        loop {
+            if let Some(code) = process.try_wait().unwrap() {
+                return code;
+            }
+            assert!(since.elapsed() < Duration::from_secs(10), "the process did not end");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_started_program_reads_its_input_to_the_end_and_its_output_comes_back() {
+        let Started { mut process, mut stdin, mut stdout, stderr: _ } = spawn_as_fenestra(&sort(), &[]).unwrap();
+        assert!(process.id() > 0);
+        stdin.write_all(b"b\r\na\r\n").unwrap();
+        drop(stdin);
+        let mut out = String::new();
+        stdout.read_to_string(&mut out).unwrap();
+        assert_eq!(out.split_whitespace().collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(wait_for_end(process.as_mut()), Some(0));
+    }
+
+    #[test]
+    fn a_running_program_is_stopped_and_stopping_it_again_is_no_error() {
+        let Started { mut process, stdin, .. } = spawn_as_fenestra(&sort(), &[]).unwrap();
+        assert_eq!(process.try_wait().unwrap(), None, "sort waits for the end of its input");
+        process.kill().unwrap();
+        assert_eq!(wait_for_end(process.as_mut()), Some(1));
+        process.kill().unwrap();
+        drop(stdin);
+    }
+
+    #[test]
+    fn a_missing_program_is_an_error() {
+        let error = spawn_as_fenestra(Path::new(r"C:\does\not\exist.exe"), &[]).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
 }

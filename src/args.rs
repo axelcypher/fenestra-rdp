@@ -41,21 +41,41 @@ fn name_value(arg: &str) -> (String, Option<&str>) {
     }
 }
 
-/// The title of the session window: the `/t:` (`/title:`) of the extra arguments, or the start
-/// of the SDL client's own `FreeRDP: <host>` ([`crate::platform::SESSION_TITLE`]); see
-/// [`crate::platform::is_session_title`].
-pub fn window_title(profile: &Profile) -> String {
+/// What Fenestra appends to the profile's name in the title of the session window.
+const TITLE_SUFFIX: &str = " - Fenestra";
+
+/// The title of the last `/t:` (`/title:`) of the extra arguments, as FreeRDP takes the last one;
+/// `None` when there is none or its value is empty (then Fenestra's own `/t:` follows and wins).
+/// Spelled exactly so: FreeRDP reads option names case-sensitively, so `/T:` or `-t:` is no title
+/// for it, and Fenestra's own `/t:` must still come.
+fn own_title(profile: &Profile) -> Option<String> {
     profile
         .extra_args
         .iter()
         .rev()
-        .find_map(|arg| match name_value(arg) {
-            (name, Some(value)) if (name == "t" || name == "title") && !value.trim().is_empty() => {
-                Some(value.to_owned())
-            }
-            _ => None,
+        .find_map(|arg| {
+            let arg = arg.trim();
+            arg.strip_prefix("/t:").or_else(|| arg.strip_prefix("/title:"))
         })
-        .unwrap_or_else(|| crate::platform::SESSION_TITLE.to_owned())
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// The title of the session window: the `/t:` (`/title:`) of the extra arguments, otherwise
+/// `<name> - Fenestra`, which [`arguments`] passes as `/t:` (the host when the name is empty).
+/// FreeRDP's own title `FreeRDP: <host>` would show in the taskbar preview, in Alt+Tab and in the
+/// title bar of a windowed session, where nothing should name FreeRDP. FreeRDP uses a `/t:` as it
+/// is, and its connecting dialog is titled `Connecting to '<title>'`, so the session window is
+/// found by the exact title ([`crate::platform::is_session_title`]).
+pub fn window_title(profile: &Profile) -> String {
+    own_title(profile).unwrap_or_else(|| default_title(profile))
+}
+
+/// `<name> - Fenestra`, or `<host> - Fenestra` for a profile without a name.
+fn default_title(profile: &Profile) -> String {
+    let name = profile.name.trim();
+    let name = if name.is_empty() { profile.host.trim() } else { name };
+    format!("{name}{TITLE_SUFFIX}")
 }
 
 /// Where Fenestra checks, before FreeRDP starts, that the computer answers: host and port of `/v:`,
@@ -137,6 +157,11 @@ pub fn arguments(profile: &Profile) -> Vec<String> {
         CertificateMode::Ignore => args.push("/cert:ignore".to_owned()),
     }
     args.extend(profile.extra_args.iter().map(|a| a.trim().to_owned()).filter(|a| !a.is_empty()));
+    // After the extra arguments, so that it also wins over an empty `/t:` of the user's (FreeRDP
+    // takes the last one).
+    if own_title(profile).is_none() {
+        args.push(format!("/t:{}", default_title(profile)));
+    }
     args
 }
 
@@ -239,10 +264,11 @@ mod tests {
     #[test]
     fn the_session_title_and_the_reachability_check_follow_the_extra_arguments() {
         let p = Profile { host: " pc.example.internal ".into(), port: Some(3390), ..Profile::default() };
-        assert_eq!(window_title(&p), "FreeRDP:");
+        assert_eq!(window_title(&p), "pc.example.internal - Fenestra");
         assert_eq!(reach(&p), Some(("pc.example.internal".to_owned(), 3390)));
         let p = Profile { extra_args: vec!["/t:Arbeit".into(), "/gfx:AVC444".into()], ..p };
         assert_eq!(window_title(&p), "Arbeit");
+        assert!(!arguments(&p).iter().any(|a| a.contains("Fenestra")), "the user's own /t: stays alone");
         assert!(reach(&p).is_some());
         for routed in [
             "/gateway:g:gw.example.internal",
@@ -275,8 +301,66 @@ mod tests {
                 "/window-position:1920x0",
                 "+clipboard",
                 "/sound",
+                "/t:Rechner - Fenestra",
             ]
         );
+    }
+
+    /// Nothing in the taskbar, in Alt+Tab or in the title bar names FreeRDP (review
+    /// vollbild-taskleiste VT1-M1): without a `/t:` of the user's, Fenestra passes its own title,
+    /// and the session window is looked for under exactly that title.
+    #[test]
+    fn the_session_window_is_titled_after_the_profile() {
+        let p = Profile { name: " Büro: Haupt ".into(), host: "pc.example.internal".into(), ..Profile::default() };
+        assert_eq!(window_title(&p), "Büro: Haupt - Fenestra");
+        assert_eq!(arguments(&p).last().map(String::as_str), Some("/t:Büro: Haupt - Fenestra"));
+        // An empty /t: of the user's does not count: Fenestra's comes after it and wins.
+        let p = Profile { extra_args: vec!["/title: ".into()], ..p };
+        assert_eq!(window_title(&p), "Büro: Haupt - Fenestra");
+        assert_eq!(arguments(&p).last().map(String::as_str), Some("/t:Büro: Haupt - Fenestra"));
+        // /title: is the long name of /t:.
+        let p = Profile { extra_args: vec!["/title:Arbeit".into()], ..p };
+        assert_eq!(window_title(&p), "Arbeit");
+        assert_eq!(arguments(&p).iter().filter(|a| a.starts_with("/t")).count(), 1);
+        // VT2-N1: a long name gives a long title, which is read into a buffer that holds it.
+        let p = Profile { name: "x".repeat(250), extra_args: Vec::new(), ..p };
+        let units = window_title(&p).encode_utf16().count();
+        assert_eq!(units, 261);
+        assert!(crate::platform::title_capacity(units) > units);
+    }
+
+    /// The title FreeRDP sets for these arguments: the value of the last `/t:` or `/title:`, an
+    /// empty one included (review vollbild-taskleiste VT2-N2).
+    fn freerdp_title(args: &[String]) -> Option<&str> {
+        args.iter().rev().find_map(|a| {
+            let (name, value) = a.strip_prefix('/')?.split_once(':')?;
+            (name == "t" || name == "title").then_some(value)
+        })
+    }
+
+    #[test]
+    fn the_title_freerdp_gets_is_the_title_fenestra_looks_for() {
+        for extra in [
+            &[][..],
+            &["/t:Eigen"],
+            &["  /title:Eigen mit Leerzeichen  "],
+            &["/t: vorn"],
+            &["/t:"],
+            &["/title: "],
+            &["/t:", "/title:Zweiter"],
+            &["/t:Erster", "/title:Zweiter"],
+            &["/t:Erster", "/title:"],
+            &["/T:Groß"],
+            &["-t:Minus"],
+        ] {
+            let p = Profile {
+                name: "Ä'\"ß €".into(),
+                host: "pc.example.internal".into(),
+                extra_args: extra.iter().map(|s| (*s).to_owned()).collect(),
+                ..Profile::default()
+            };
+            assert_eq!(freerdp_title(&arguments(&p)), Some(window_title(&p).as_str()), "{extra:?}");
+        }
     }
 
     #[test]
@@ -321,6 +405,7 @@ mod tests {
                 r"/drive:Daten,D:\Daten",
                 "/cert:tofu",
                 "/gfx:AVC444",
+                "/t:fe80::1 - Fenestra",
             ]
         );
         let remote = Profile { resources: Resources { audio: Audio::Remote, ..Resources::default() }, ..p };
