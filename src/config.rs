@@ -12,9 +12,7 @@ use serde::{Deserialize, Serialize};
 /// The default RDP port.
 pub const DEFAULT_PORT: u16 = 3389;
 
-/// Window sizes FreeRDP accepts for `/w:` and `/h:`.
-/// The smallest session window (width, height): FreeRDP's dialogs are smaller, and Fenestra
-/// tells the session window by its size ([`crate::platform::pick_session_window`]).
+/// The smallest window size (width, height) Fenestra gives FreeRDP for `/w:` and `/h:`.
 pub const MIN_SIZE: (u32, u32) = (480, 320);
 
 /// The largest width or height FreeRDP is given.

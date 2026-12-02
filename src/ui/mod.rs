@@ -772,11 +772,13 @@ impl App {
                             {
                                 action = Some(ListAction::Edit(i));
                             }
+                            // *Trennen* takes the place of *Verbinden*: the second click of a
+                            // double click on *Verbinden* must not disconnect again.
                             if session.is_some() {
-                                if kit::danger(ui, "Trennen").clicked() {
+                                if kit::single_click(&kit::danger(ui, "Trennen")) {
                                     action = Some(ListAction::Disconnect(profile.name.clone()));
                                 }
-                            } else if kit::primary(ui, "Verbinden").clicked() {
+                            } else if kit::single_click(&kit::primary(ui, "Verbinden")) {
                                 action = Some(ListAction::Connect(profile.name.clone()));
                             }
                         });
@@ -1047,12 +1049,17 @@ impl App {
             return;
         }
         let mut choice = None;
+        // FreeRDP starts in the watcher thread after the check: such a connection ends with Fenestra.
+        let checking = self.sessions.iter().any(|s| s.control().state().phase == Phase::Checking);
         egui::Modal::new(egui::Id::new("quit")).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(400.0);
             ui.label(
                 RichText::new("Es sind noch Verbindungen offen").family(theme::semibold()).size(theme::SECTION_SIZE),
             );
             kit::weak(ui, "Ohne Fenestra laufen sie weiter, aber ohne Toolbar.");
+            if checking {
+                kit::weak(ui, "Eine Verbindung, die noch prüft, ob der Rechner antwortet, startet dann nicht mehr.");
+            }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if kit::danger(ui, "Trennen und beenden").clicked() {
