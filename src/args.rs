@@ -42,14 +42,18 @@ fn name_value(arg: &str) -> (String, Option<&str>) {
 }
 
 /// What Fenestra appends to the profile's name in the title of the session window.
-pub const TITLE_SUFFIX: &str = " - Fenestra";
+const TITLE_SUFFIX: &str = " - Fenestra";
 
-/// The `/t:` (`/title:`) of the extra arguments: the last one with a value.
+/// The title of the last `/t:` (`/title:`) of the extra arguments, as FreeRDP takes the last one;
+/// `None` when there is none or its value is empty (then Fenestra's own `/t:` follows and wins).
 fn own_title(profile: &Profile) -> Option<String> {
-    profile.extra_args.iter().rev().find_map(|arg| match name_value(arg) {
-        (name, Some(value)) if (name == "t" || name == "title") && !value.trim().is_empty() => Some(value.to_owned()),
-        _ => None,
-    })
+    profile
+        .extra_args
+        .iter()
+        .rev()
+        .map(|arg| name_value(arg))
+        .find(|(name, _)| name == "t" || name == "title")
+        .and_then(|(_, value)| value.filter(|v| !v.trim().is_empty()).map(str::to_owned))
 }
 
 /// The title of the session window: the `/t:` (`/title:`) of the extra arguments, otherwise
@@ -313,6 +317,38 @@ mod tests {
         let p = Profile { extra_args: vec!["/title:Arbeit".into()], ..p };
         assert_eq!(window_title(&p), "Arbeit");
         assert_eq!(arguments(&p).iter().filter(|a| a.starts_with("/t")).count(), 1);
+    }
+
+    /// The title FreeRDP sets for these arguments: the value of the last `/t:` or `/title:`, an
+    /// empty one included (review vollbild-taskleiste VT2-N2).
+    fn freerdp_title(args: &[String]) -> Option<&str> {
+        args.iter().rev().find_map(|a| {
+            let (name, value) = a.strip_prefix('/')?.split_once(':')?;
+            (name == "t" || name == "title").then_some(value)
+        })
+    }
+
+    #[test]
+    fn the_title_freerdp_gets_is_the_title_fenestra_looks_for() {
+        for extra in [
+            &[][..],
+            &["/t:Eigen"],
+            &["  /title:Eigen mit Leerzeichen  "],
+            &["/t: vorn"],
+            &["/t:"],
+            &["/title: "],
+            &["/t:", "/title:Zweiter"],
+            &["/t:Erster", "/title:Zweiter"],
+            &["/t:Erster", "/title:"],
+        ] {
+            let p = Profile {
+                name: "Ä'\"ß €".into(),
+                host: "pc.example.internal".into(),
+                extra_args: extra.iter().map(|s| (*s).to_owned()).collect(),
+                ..Profile::default()
+            };
+            assert_eq!(freerdp_title(&arguments(&p)), Some(window_title(&p).as_str()), "{extra:?}");
+        }
     }
 
     #[test]

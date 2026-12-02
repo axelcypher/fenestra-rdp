@@ -81,6 +81,13 @@ pub fn is_session_title(window: &str, title: &str) -> bool {
     window == title
 }
 
+/// How many UTF-16 units Fenestra reads of a window title when it looks for a title of `expected`
+/// units: at least 256, and always more than `expected`, so that a longer title never looks
+/// equal after being cut (review vollbild-taskleiste VT2-N1: a long profile name).
+pub fn title_capacity(expected: usize) -> usize {
+    expected.saturating_add(2).max(256)
+}
+
 /// The session window among the windows of a FreeRDP process: the largest window with the
 /// session title, a minimized one only when no other is open (its size is unknown). Windows
 /// without that title never count: the connecting or error dialog of the client can be large
@@ -285,6 +292,14 @@ mod tests {
 
     fn c(hwnd: Hwnd, w: i32, h: i32, minimized: bool) -> Candidate {
         Candidate { hwnd, client: Rect::new(0, 0, w, h), minimized, fullscreen: false, titled: false }
+    }
+
+    #[test]
+    fn a_long_title_fits_the_buffer_it_is_read_into() {
+        assert_eq!(title_capacity(0), 256);
+        // A name of 250 characters with " - Fenestra": the whole title and one unit more.
+        assert!(title_capacity(261) > 261);
+        assert_eq!(title_capacity(usize::MAX), usize::MAX);
     }
 
     #[test]

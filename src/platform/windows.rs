@@ -57,9 +57,11 @@ fn number(h: HWND) -> Hwnd {
 }
 
 /// The title of `h`, read without a message to the window's thread (`InternalGetWindowText`;
-/// `GetWindowTextW` would send `WM_GETTEXT` to our own windows and wait for the UI thread).
-fn title_of(h: HWND) -> Vec<u16> {
-    let mut buf = [0u16; 256];
+/// `GetWindowTextW` would send `WM_GETTEXT` to our own windows and wait for the UI thread). The
+/// buffer holds a title of `expected` UTF-16 units and more ([`super::title_capacity`]), so that an
+/// exact comparison works for a title of any length.
+fn title_of(h: HWND, expected: usize) -> Vec<u16> {
+    let mut buf = vec![0u16; super::title_capacity(expected)];
     // SAFETY: `buf` is a valid buffer; the call writes at most its length and returns the count.
     let len = unsafe { InternalGetWindowText(h, &mut buf) };
     let len = usize::try_from(len).unwrap_or(0).min(buf.len());
@@ -120,6 +122,7 @@ fn monitor_rect(h: HWND) -> Option<Rect> {
 /// The windows of the FreeRDP process `pid`; `titled` when the title is the session's
 /// ([`super::is_session_title`]).
 pub fn session_candidates(pid: u32, title: &str) -> Vec<Candidate> {
+    let expected = title.encode_utf16().count();
     windows_of(pid)
         .into_iter()
         .filter_map(|h| {
@@ -127,7 +130,7 @@ pub fn session_candidates(pid: u32, title: &str) -> Vec<Candidate> {
             let minimized = unsafe { IsIconic(h) }.as_bool();
             let client = if minimized { Rect::default() } else { client_rect(h)? };
             let fullscreen = !minimized && monitor_rect(h).is_some_and(|m| m == client);
-            let titled = super::is_session_title(&String::from_utf16_lossy(&title_of(h)), title);
+            let titled = super::is_session_title(&String::from_utf16_lossy(&title_of(h, expected)), title);
             Some(Candidate { hwnd: number(h), client, minimized, fullscreen, titled })
         })
         .collect()
@@ -504,7 +507,7 @@ pub fn own_window(title: &str) -> Option<Hwnd> {
         if owner != search.pid {
             return BOOL(1);
         }
-        if title_of(h) == search.title {
+        if title_of(h, search.title.len()) == search.title {
             search.found = Some(h);
             return BOOL(0);
         }

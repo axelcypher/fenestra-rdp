@@ -546,9 +546,8 @@ impl Watcher {
         }
     }
 
-    /// Gives every new window of FreeRDP (session, dialogs, one per monitor) Fenestra's identity
-    /// in the taskbar, so that only Fenestra's button shows; each window once, a failure is
-    /// noted in the log once.
+    /// Gives every new window of FreeRDP (session, dialogs, one per monitor) Fenestra's icon and
+    /// identity in the taskbar ([`Self::adopt_with`]).
     fn adopt_windows(&self, candidates: &[Candidate], t: &mut Tick) {
         self.adopt_with(candidates, t, platform::adopt_window, platform::is_window);
     }

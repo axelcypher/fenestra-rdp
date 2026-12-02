@@ -30,6 +30,7 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 | Knöpfe der Liste, Status beim Verbinden (PR #2) | 2 | 8.8 | bestanden | [fix-list-connect-attempt-2.md](fix-list-connect-attempt-2.md) |
 | Auto-Update und Signieren (PR #3) | 1 | 8.7 | bestanden | [auto-update-attempt-1.md](auto-update-attempt-1.md) |
 | Vollbild-Knopf und Taskleiste (PR #4) | 1 | 8.4 | nicht bestanden | [vollbild-taskleiste-attempt-1.md](vollbild-taskleiste-attempt-1.md) |
+| Vollbild-Knopf und Taskleiste (PR #4) | 2 | 9.0 | bestanden | [vollbild-taskleiste-attempt-2.md](vollbild-taskleiste-attempt-2.md) |
 
 ## Offene Punkte
 
@@ -78,8 +79,8 @@ das Signieren zweimal scheiterte, und zeigt die Ausgabe, die Entscheidung im Kop
 einer Installation ist als reine Funktion getestet (`ui::updates::offer`), und ein von Hand
 gestarteter Testbuild signiert nur `dev`.
 
-Vollbild-Knopf und Taskleiste (PR #4): Versuch 1 mit 8.4 nicht bestanden (geprüft auf `afe2356`).
-Für Versuch 2 behoben: VT1-M1 (das Sitzungsfenster heißt `<Name> - Fenestra`, Fenestra übergibt
+Vollbild-Knopf und Taskleiste (PR #4): bestanden mit 9.0 in Versuch 2 (geprüft auf `1eefdf1`;
+Versuch 1 auf `afe2356`: 8.4). Für Versuch 2 behoben: VT1-M1 (das Sitzungsfenster heißt `<Name> - Fenestra`, Fenestra übergibt
 den Titel als `/t:`, ein eigener `/t:` bleibt; `args::window_title`, Vergleich nur noch exakt),
 VT1-M2 (FreeRDP startet über einen eigenen `CreateProcessW` mit `STARTF_TITLEISAPPID` und hat
 Fenestras Kennung vom ersten Fenster an, `platform::spawn_as_fenestra`; nur die drei Pipe-Enden
@@ -90,5 +91,14 @@ Start, Ende und Abbruch des Prozesses mit Tests unter Windows), VT1-N6 (bis zu d
 Protokoll nur der letzte Fehlschlag eines noch offenen Fensters) und VT1-N7 (alte Anheftung lösen,
 AND-Maske aus dem Alphakanal, „150 ms“). VT1-N4 ist in `docs/architecture.md` begründet (eine
 Kennung für Testbuilds und Releases). Offen bleibt VT1-N3 (Symbol als Ressource in der `.exe` für
-angeheftete Knöpfe; braucht einen Ressourcen-Compiler im Build). Die Review-Tests stecken in den
-regulären Tests (`args`, `platform`) und bestehen alle.
+angeheftete Knöpfe; braucht einen Ressourcen-Compiler im Build). Die Tests aus Versuch 1 stecken
+in den regulären Tests (`args`, `platform`) und bestehen alle. Die niedrigen Befunde aus Versuch 2
+sind danach mitgenommen worden: VT2-N1 (der Titel wird in einen Puffer gelesen, der zum erwarteten
+Titel passt, `platform::title_capacity`; der Review-Test `a_long_name_still_fits_the_title_buffer`
+setzt den alten festen Puffer voraus und schlägt deshalb weiter fehl), VT2-N2 (es zählt der letzte
+`/t:`/`/title:` wie bei FreeRDP; ist er leer, gewinnt Fenestras Titel; Test
+`the_title_freerdp_gets_is_the_title_fenestra_looks_for` in `args`) und VT2-N4 (Kommentar,
+`TITLE_SUFFIX` privat). VT2-N3 (bis zu 150 ms FreeRDPs Symbol in der Vorschau eines neuen
+Fensters) bleibt wie dokumentiert; ein WinEvent-Hook nur, falls es auf Windows auffällt. Der
+Rundweg der Befehlszeile aus Versuch 2 baut den Zerleger der C-Laufzeit nach und bleibt unter
+`review-tests/`.
