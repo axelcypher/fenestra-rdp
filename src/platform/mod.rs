@@ -51,32 +51,28 @@ pub struct Candidate {
     pub minimized: bool,
     /// Whether the client area covers its whole monitor.
     pub fullscreen: bool,
-    /// Whether the title is the SDL client's title of a session (`FreeRDP: <host>`, see
-    /// [`SESSION_TITLE`]); its dialogs have other titles.
+    /// Whether the title is the title of the session window (see [`SESSION_TITLE`]); the
+    /// client's dialogs (connecting, error, certificate, password) have other titles.
     pub titled: bool,
 }
 
-/// The start of the SDL client's session window title (`sdl_window_get_title`: `FreeRDP: ` and
-/// the host, unless `/title:` sets another one).
+/// The start of the SDL client's session window title (`SdlContext::windowTitle`: `FreeRDP: ` and
+/// the host, unless `/t:` sets another one, see [`crate::args::window_title`]). The client opens
+/// this window only once the connection stands (`postConnect`).
 pub const SESSION_TITLE: &str = "FreeRDP:";
 
-/// FreeRDP's connection, password and certificate dialogs are small windows of the same process;
-/// the session window is at least this large (the settings do not allow a smaller session,
-/// [`crate::config::MIN_SIZE`]).
-pub const MIN_SESSION_SIZE: (i32, i32) = (crate::config::MIN_SIZE.0 as i32, crate::config::MIN_SIZE.1 as i32);
-
-/// The session window among the windows of a FreeRDP process: the largest one that is at least
-/// [`MIN_SESSION_SIZE`], preferring windows with the session title (a large dialog of the client
-/// is not the session); a minimized window counts (its last size is unknown, so it wins only
-/// when nothing else qualifies).
+/// The session window among the windows of a FreeRDP process: the largest window with the
+/// session title, a minimized one only when no other is open (its size is unknown). Windows
+/// without that title never count: the connecting or error dialog of the client can be large
+/// on a scaled display, and taking it for the session made a failing connection look connected.
 pub fn pick_session_window(candidates: &[Candidate]) -> Option<Candidate> {
-    let big = |c: &&Candidate| c.client.width() >= MIN_SESSION_SIZE.0 && c.client.height() >= MIN_SESSION_SIZE.1;
-    let largest = |titled: bool| {
-        candidates.iter().filter(big).filter(|c| !titled || c.titled).max_by_key(|c| c.client.area()).copied()
-    };
-    largest(true)
-        .or_else(|| largest(false))
-        .or_else(|| candidates.iter().filter(|c| c.minimized).max_by_key(|c| c.titled).copied())
+    let titled = candidates.iter().filter(|c| c.titled);
+    titled
+        .clone()
+        .filter(|c| !c.minimized)
+        .max_by_key(|c| c.client.area())
+        .or_else(|| titled.clone().find(|c| c.minimized))
+        .copied()
 }
 
 /// Where the toolbar of `size` goes over the session's client area: centered at its top edge.
@@ -113,7 +109,7 @@ mod fallback {
 
     use super::{Candidate, Hwnd, Rect, Shortcut};
 
-    pub fn session_candidates(_pid: u32) -> Vec<Candidate> {
+    pub fn session_candidates(_pid: u32, _title: &str) -> Vec<Candidate> {
         Vec::new()
     }
     pub fn session_windows(_pid: u32) -> Vec<Hwnd> {
@@ -158,27 +154,19 @@ mod tests {
     }
 
     #[test]
-    fn a_large_dialog_does_not_beat_the_titled_session_window() {
-        let dialog = c(1, 900, 700, false);
-        let session = Candidate { titled: true, ..c(2, 640, 480, false) };
-        assert_eq!(pick_session_window(&[dialog, session]).map(|w| w.hwnd), Some(2));
-        // With /title: the session has another title: the largest window counts.
-        assert_eq!(pick_session_window(&[dialog, c(3, 640, 480, false)]).map(|w| w.hwnd), Some(1));
-        // The smallest session the settings allow is found.
-        let smallest = c(4, MIN_SESSION_SIZE.0, MIN_SESSION_SIZE.1, false);
-        assert_eq!(pick_session_window(&[smallest]).map(|w| w.hwnd), Some(4));
-    }
-
-    #[test]
-    fn the_session_window_is_the_largest_big_one() {
-        let dialog = c(1, 400, 200, false);
-        let session = c(2, 1915, 1000, false);
-        let second = c(3, 1280, 720, false);
-        assert_eq!(pick_session_window(&[dialog, session, second]).map(|w| w.hwnd), Some(2));
+    fn only_a_window_with_the_session_title_is_the_session() {
+        let titled = |hwnd, w, h, minimized| Candidate { titled: true, ..c(hwnd, w, h, minimized) };
+        // The connecting or error dialog, however large, is not the session.
+        let dialog = c(1, 900, 450, false);
         assert_eq!(pick_session_window(&[dialog]), None);
+        assert_eq!(pick_session_window(&[dialog, titled(2, 640, 480, false)]).map(|w| w.hwnd), Some(2));
+        // Several monitors: the largest session window.
+        let two = [titled(3, 1915, 1000, false), titled(4, 1280, 720, false)];
+        assert_eq!(pick_session_window(&two).map(|w| w.hwnd), Some(3));
+        // A minimized session counts when nothing else is open.
+        assert_eq!(pick_session_window(&[dialog, titled(5, 0, 0, true)]).map(|w| w.hwnd), Some(5));
+        assert_eq!(pick_session_window(&[titled(5, 0, 0, true), titled(6, 800, 600, false)]).map(|w| w.hwnd), Some(6));
         assert_eq!(pick_session_window(&[]), None);
-        let minimized = c(4, 0, 0, true);
-        assert_eq!(pick_session_window(&[dialog, minimized]).map(|w| w.hwnd), Some(4));
     }
 
     #[test]

@@ -6,6 +6,14 @@ Alle nennenswerten Änderungen an Fenestra. Format nach
 
 ## [Unreleased]
 
+### Behoben
+
+- Die Knöpfe einer Verbindung in der Liste (Verbinden, Bearbeiten, Menü) reagierten nicht: die
+  Fläche für den Doppelklick lag über ihnen.
+- „Verbunden“ stand sofort, auch wenn der Rechner nicht erreichbar war: Fenestra hielt Dialoge
+  von FreeRDP für die Sitzung. Jetzt prüft Fenestra vor dem Start, ob der Rechner antwortet,
+  zählt nur das Sitzungsfenster als verbunden und minimiert sich erst dann.
+
 ### Hinzugefügt
 
 - Verbindungsliste mit Verbinden, Bearbeiten, Duplizieren und Entfernen.

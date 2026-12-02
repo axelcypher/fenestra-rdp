@@ -18,8 +18,10 @@ Windows-Anmeldeinformationsverwaltung.
    Fenestra übernimmt Rechner, Benutzer, Monitore, Größe, Position und die übrigen Schalter;
    Unbekanntes landet unter *Weitere Argumente*, ein Passwort (`/p:`, auch für Gateway oder
    Proxy) wird nie übernommen.
-4. **Verbinden**: Beim ersten Mal fragt Fenestra einmal nach dem Passwort und legt es in der
-   Anmeldeinformationsverwaltung ab (Eintrag `fenestra/<benutzer>@<rechner>`).
+4. **Verbinden** (oder Doppelklick auf die Verbindung): Beim ersten Mal fragt Fenestra einmal
+   nach dem Passwort und legt es in der Anmeldeinformationsverwaltung ab (Eintrag
+   `fenestra/<benutzer>@<rechner>`). Vor dem Start prüft Fenestra, ob der Rechner antwortet;
+   „verbunden“ steht erst, wenn das Fenster der Sitzung offen ist.
 
 ## Während der Verbindung
 

@@ -1,18 +1,23 @@
 //! A running connection: the FreeRDP process, its window and the toolbar over it.
 //!
-//! [`Session::start`] starts `freerdp-sdl3.exe /args-from:stdin`, writes the arguments (with the
-//! password) to its standard input and closes it. A watcher thread then looks at the process
-//! every [`TICK`]: whether it still runs, where its window is, whether the toolbar is to be
-//! shown and where. It does the window work itself (Windows calls work from any thread), so
+//! [`Session::start`] starts a watcher thread. It first checks that the computer answers on its
+//! port ([`reachable`], unless a gateway is in between), then starts
+//! `freerdp-sdl3.exe /args-from:stdin`, writes the arguments (with the password) to its standard
+//! input and closes it. Then it looks at the process every [`TICK`]: whether it still runs,
+//! where its window is, whether the toolbar is to be shown and where. The connection counts as
+//! connected only once the session window is open (the SDL client opens it after the
+//! connection stands), never because of a dialog of the client. It does the window work itself (Windows calls work from any thread), so
 //! the toolbar follows the session even while Fenestra's main window is minimized and not drawn.
 //!
 //! The user interface reads the [`State`] and asks for actions through a [`Control`], which the
 //! toolbar holds as well.
 
 use std::collections::VecDeque;
-use std::io::{BufRead as _, BufReader, Read, Write as _};
+use std::io::{BufRead as _, BufReader, ErrorKind, Read, Write as _};
+use std::net::{TcpStream, ToSocketAddrs as _};
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -27,6 +32,9 @@ pub const TICK: Duration = Duration::from_millis(150);
 
 /// How long FreeRDP may take to end after it was asked to close, before it is stopped.
 pub const CLOSE_GRACE: Duration = Duration::from_secs(5);
+
+/// How long the check before the start waits for each address of the computer.
+pub const REACH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many lines of FreeRDP's output are kept for the error details.
 const LOG_LINES: usize = 200;
@@ -45,8 +53,10 @@ pub type Notify = Arc<dyn Fn(Event) + Send + Sync>;
 /// What the watcher reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
-    /// The state changed (connected, window moved, …).
+    /// The state changed (window moved, …).
     Changed,
+    /// The session window opened: the connection stands.
+    Connected,
     /// The connection ended.
     Ended,
 }
@@ -54,7 +64,10 @@ pub enum Event {
 /// Where a connection is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Phase {
-    /// FreeRDP runs, but no session window is open yet (connecting, asking for a password).
+    /// Fenestra checks that the computer answers; FreeRDP does not run yet.
+    Checking,
+    /// FreeRDP runs, but no session window is open yet (connecting, asking for a password or
+    /// about the certificate).
     Starting,
     /// The session window is open.
     Connected { since: Instant },
@@ -194,19 +207,46 @@ pub struct Session {
     control: Control,
 }
 
+/// What a session starts.
+pub struct Launch {
+    /// `freerdp-sdl3.exe`.
+    pub program: PathBuf,
+    /// The lines FreeRDP reads from stdin, with the password.
+    pub payload: Payload,
+    /// Host and port checked before FreeRDP starts; `None` skips the check (gateway, proxy).
+    pub reach: Option<(String, u16)>,
+    /// How the title of the session window starts ([`crate::args::window_title`]).
+    pub title: String,
+}
+
+impl std::fmt::Debug for Launch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Not the payload: it produces the password.
+        f.debug_struct("Launch")
+            .field("program", &self.program)
+            .field("reach", &self.reach)
+            .field("title", &self.title)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Session {
-    /// Starts FreeRDP (`program /args-from:stdin`) with what `payload` produces, and the watcher.
-    /// An error when the process cannot be started.
+    /// Starts the watcher, which checks the computer and then starts FreeRDP
+    /// (`program /args-from:stdin`) with what the payload produces. An error when the program
+    /// is missing or the watcher cannot start; later errors end the session ([`Ending::error`]).
     pub fn start(
         id: u64,
         profile: String,
         toolbar: ToolbarMode,
-        program: PathBuf,
-        payload: Payload,
+        launch: Launch,
         notify: Notify,
     ) -> Result<Self, String> {
+        let Launch { program, payload, reach, title } = launch;
+        if !program.is_file() {
+            return Err(format!("{} wurde nicht gefunden.", program.display()));
+        }
         let state = Arc::new(Mutex::new(State {
-            phase: Phase::Starting,
+            phase: if reach.is_some() { Phase::Checking } else { Phase::Starting },
             window: None,
             pid: None,
             log: VecDeque::new(),
@@ -217,12 +257,11 @@ impl Session {
             requests: Vec::new(),
         }));
         let control = Control { state, notify };
-        let child = launch(&program, &payload, &control)?;
         let watcher =
-            Watcher { control: control.clone(), program, payload, toolbar_enabled: toolbar != ToolbarMode::Off };
+            Watcher { control: control.clone(), program, payload, title, toolbar_enabled: toolbar != ToolbarMode::Off };
         std::thread::Builder::new()
             .name(format!("fenestra-session-{id}"))
-            .spawn(move || watcher.run(child))
+            .spawn(move || watcher.begin(reach))
             .map_err(|e| format!("Die Überwachung der Verbindung lässt sich nicht starten: {e}"))?;
         Ok(Self { id, profile, toolbar, control })
     }
@@ -241,6 +280,34 @@ impl Session {
 /// The title of the toolbar window of session `id`.
 pub fn toolbar_title(id: u64) -> String {
     format!("Fenestra Toolbar {id}")
+}
+
+/// Whether `host` takes connections on `port`: a TCP connection to each of its addresses, at
+/// most `timeout` each. The error says in plain words what failed.
+pub fn reachable(host: &str, port: u16, timeout: Duration) -> Result<(), String> {
+    let shown = if port == crate::config::DEFAULT_PORT { host.to_owned() } else { format!("{host}:{port}") };
+    let addresses: Vec<_> = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| format!("{host} ist unbekannt: Der Name lässt sich nicht auflösen."))?
+        .collect();
+    let mut last = None;
+    for address in &addresses {
+        match TcpStream::connect_timeout(address, timeout) {
+            Ok(_) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(match last {
+        None => format!("{host} ist unbekannt: Der Name lässt sich nicht auflösen."),
+        Some(e) if e.kind() == ErrorKind::ConnectionRefused => format!(
+            "{shown} lehnt die Verbindung ab: Auf Port {port} nimmt niemand an. Ist Remotedesktop dort eingeschaltet?"
+        ),
+        Some(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => format!(
+            "{shown} antwortet nicht (nach {} Sekunden). Ist der Rechner eingeschaltet und im Netz erreichbar?",
+            timeout.as_secs()
+        ),
+        Some(e) => format!("{shown} ist nicht erreichbar: {e}"),
+    })
 }
 
 /// Starts FreeRDP and hands it the arguments; its output goes to the log of `control`.
@@ -297,6 +364,7 @@ struct Watcher {
     control: Control,
     program: PathBuf,
     payload: Payload,
+    title: String,
     toolbar_enabled: bool,
 }
 
@@ -311,6 +379,48 @@ struct Tick {
 }
 
 impl Watcher {
+    /// Checks the computer (`reach`), starts FreeRDP and watches it. A disconnect asked for in
+    /// the meantime ends the session at once, without starting FreeRDP.
+    fn begin(self, reach: Option<(String, u16)>) {
+        if let Some((host, port)) = reach {
+            let (tx, rx) = mpsc::channel();
+            let check = std::thread::Builder::new()
+                .name("fenestra-reach".into())
+                .spawn(move || drop(tx.send(reachable(&host, port, REACH_TIMEOUT))));
+            // Without a thread for the check, FreeRDP itself finds out.
+            if check.is_ok() {
+                loop {
+                    if self.disconnect_asked() {
+                        return self.end(None, true, None);
+                    }
+                    match rx.recv_timeout(TICK) {
+                        Ok(Ok(())) | Err(RecvTimeoutError::Disconnected) => break,
+                        Ok(Err(e)) => return self.end(None, false, Some(e)),
+                        Err(RecvTimeoutError::Timeout) => {}
+                    }
+                }
+            }
+        }
+        if self.disconnect_asked() {
+            return self.end(None, true, None);
+        }
+        match launch(&self.program, &self.payload, &self.control) {
+            Ok(child) => {
+                (self.control.notify)(Event::Changed);
+                self.run(child);
+            }
+            Err(e) => self.end(None, false, Some(e)),
+        }
+    }
+
+    /// Whether the user asked to disconnect before FreeRDP runs (other requests are void then).
+    fn disconnect_asked(&self) -> bool {
+        let mut s = self.control.state();
+        let asked = s.requests.contains(&Request::Disconnect);
+        s.requests.clear();
+        asked
+    }
+
     fn run(self, mut child: Child) {
         let mut t = Tick::default();
         loop {
@@ -372,19 +482,20 @@ impl Watcher {
 
     fn watch_window(&self, t: &mut Tick) {
         let Some(pid) = self.control.state().pid else { return };
-        let window = platform::pick_session_window(&platform::session_candidates(pid));
-        let changed = {
+        let window = platform::pick_session_window(&platform::session_candidates(pid, &self.title));
+        let event = {
             let mut s = self.control.state();
-            let mut changed = s.window.map(|w| (w.client, w.minimized)) != window.map(|w| (w.client, w.minimized));
+            let moved = s.window.map(|w| (w.client, w.minimized)) != window.map(|w| (w.client, w.minimized));
             s.window = window;
             if window.is_some() && s.phase == Phase::Starting {
                 s.phase = Phase::Connected { since: Instant::now() };
-                changed = true;
+                Some(Event::Connected)
+            } else {
+                moved.then_some(Event::Changed)
             }
-            changed
         };
-        if changed {
-            (self.control.notify)(Event::Changed);
+        if let Some(event) = event {
+            (self.control.notify)(event);
         }
         if self.toolbar_enabled {
             self.place_toolbar(pid, window, t);
@@ -493,6 +604,10 @@ mod tests {
         assert!(log[1].starts_with("danach") && !log[1].contains("geheim"), "{log:?}");
     }
 
+    fn launch(program: impl Into<PathBuf>, payload: Payload) -> Launch {
+        Launch { program: program.into(), payload, reach: None, title: platform::SESSION_TITLE.to_owned() }
+    }
+
     fn wait_end(control: &Control) -> Ending {
         let started = Instant::now();
         loop {
@@ -517,7 +632,8 @@ mod tests {
             }
         });
         let payload: Payload = Box::new(|| Ok(Zeroizing::new("/v:pc\n/u:u\n/p:geheim\n/f\n".to_owned())));
-        let session = Session::start(1, "Test".into(), ToolbarMode::AutoHide, program, payload, notify).unwrap();
+        let session =
+            Session::start(1, "Test".into(), ToolbarMode::AutoHide, launch(program, payload), notify).unwrap();
         let ending = wait_end(session.control());
         assert_eq!(ending, Ending { code: Some(154), by_user: false, error: None });
         let out = std::fs::read_to_string(dir.join("out")).unwrap();
@@ -537,16 +653,69 @@ mod tests {
         let notify: Notify = Arc::new(|_| {});
         let payload: Payload = Box::new(|| Ok(Zeroizing::new(String::new())));
         let err =
-            Session::start(2, "x".into(), ToolbarMode::Off, "/does/not/exist".into(), payload, notify).unwrap_err();
+            Session::start(2, "x".into(), ToolbarMode::Off, launch("/does/not/exist", payload), notify).unwrap_err();
         assert!(err.contains("/does/not/exist"));
     }
 
     #[test]
-    fn a_payload_error_stops_the_start() {
+    fn a_payload_error_ends_the_session_before_freerdp_runs() {
         let notify: Notify = Arc::new(|_| {});
         let payload: Payload = Box::new(|| Err("kein Passwort".to_owned()));
-        let err = Session::start(3, "x".into(), ToolbarMode::Off, "/bin/true".into(), payload, notify).unwrap_err();
-        assert_eq!(err, "kein Passwort");
+        let session = Session::start(3, "x".into(), ToolbarMode::Off, launch("/bin/true", payload), notify).unwrap();
+        let ending = wait_end(session.control());
+        assert_eq!(ending, Ending { code: None, by_user: false, error: Some("kein Passwort".into()) });
+        assert_eq!(session.control().state().starts, 0);
+    }
+
+    /// The computer is checked before FreeRDP starts: an unreachable one ends the session with a
+    /// plain message, and FreeRDP (here a script that would write a file) never runs.
+    #[test]
+    fn an_unreachable_computer_ends_the_session_before_freerdp_starts() {
+        let dir = std::env::temp_dir().join(format!("fenestra-session-reach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = fake_freerdp(&dir, 0);
+        // A port nobody listens on: bound once, then released.
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let seen = events.clone();
+        let notify: Notify = Arc::new(move |e| seen.lock().unwrap().push(e));
+        let payload: Payload = Box::new(|| Ok(Zeroizing::new("/v:pc\n".to_owned())));
+        let launch = Launch { reach: Some(("127.0.0.1".into(), port)), ..launch(program, payload) };
+        let session = Session::start(6, "x".into(), ToolbarMode::Off, launch, notify).unwrap();
+        assert!(matches!(session.control().state().phase, Phase::Checking | Phase::Ended(_)));
+        let ending = wait_end(session.control());
+        let error = ending.error.unwrap_or_default();
+        assert!(error.contains("lehnt die Verbindung ab"), "{error}");
+        assert!(!dir.join("out").exists(), "FreeRDP must not start");
+        assert!(!events.lock().unwrap().contains(&Event::Connected));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_reachable_computer_starts_freerdp() {
+        let dir = std::env::temp_dir().join(format!("fenestra-session-reach-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = fake_freerdp(&dir, 0);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let notify: Notify = Arc::new(|_| {});
+        let payload: Payload = Box::new(|| Ok(Zeroizing::new("/v:pc\n".to_owned())));
+        let launch = Launch { reach: Some(("127.0.0.1".into(), port)), ..launch(program, payload) };
+        let session = Session::start(7, "x".into(), ToolbarMode::Off, launch, notify).unwrap();
+        let ending = wait_end(session.control());
+        assert_eq!(ending, Ending { code: Some(0), by_user: false, error: None });
+        assert!(dir.join("out").exists());
+        drop(listener);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reachability_messages_say_what_failed() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let refused = reachable("127.0.0.1", port, REACH_TIMEOUT).unwrap_err();
+        assert!(refused.starts_with(&format!("127.0.0.1:{port} lehnt")), "{refused}");
+        let unknown = reachable("does-not-exist.invalid", 3389, REACH_TIMEOUT).unwrap_err();
+        assert!(unknown.contains("does-not-exist.invalid"), "{unknown}");
     }
 
     #[test]
@@ -561,7 +730,7 @@ mod tests {
         }
         let notify: Notify = Arc::new(|_| {});
         let payload: Payload = Box::new(|| Ok(Zeroizing::new("/v:pc\n".to_owned())));
-        let session = Session::start(4, "x".into(), ToolbarMode::Off, script, payload, notify).unwrap();
+        let session = Session::start(4, "x".into(), ToolbarMode::Off, launch(script, payload), notify).unwrap();
         session.control().disconnect();
         let ending = wait_end(session.control());
         assert!(ending.by_user);
@@ -585,7 +754,13 @@ mod tests {
             *counted.lock().unwrap() += 1;
             Ok(Zeroizing::new("/v:pc\n".to_owned()))
         });
-        let session = Session::start(5, "x".into(), ToolbarMode::Off, script, payload, notify).unwrap();
+        let session = Session::start(5, "x".into(), ToolbarMode::Off, launch(script, payload), notify).unwrap();
+        // FreeRDP starts in the watcher thread; a reconnect before that is void.
+        let started = Instant::now();
+        while session.control().state().starts < 1 {
+            assert!(started.elapsed() < Duration::from_secs(10), "no first start");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         session.control().reconnect();
         let started = Instant::now();
         while session.control().state().starts < 2 {

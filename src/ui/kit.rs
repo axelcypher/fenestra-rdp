@@ -35,6 +35,14 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerRespon
         })
 }
 
+/// A [`card`] that also senses clicks on its background (a double click connects). The
+/// background is registered before the content (`UiBuilder::sense`), so the buttons on the card
+/// keep their clicks; sensing with `Response::interact` after the content would put the card on
+/// top of its buttons and take every click.
+pub fn clickable_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
+    ui.scope_builder(egui::UiBuilder::new().sense(Sense::click()), |ui| card(ui, add).inner)
+}
+
 /// A row of a card: the label in a column of [`LABEL_WIDTH`], the field to its right, a help line
 /// or a problem below the field.
 pub fn row(ui: &mut Ui, label: &str, help: Option<&str>, problem: Option<&str>, add: impl FnOnce(&mut Ui)) {
@@ -221,4 +229,73 @@ pub fn notice<R>(ui: &mut Ui, tone: Tone, add: impl FnOnce(&mut Ui) -> R) -> R {
 /// Text in the secondary colour and small size.
 pub fn weak(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(theme::SMALL_SIZE).color(palette().weak));
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use eframe::egui::{self, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
+
+    /// Draws `run` in a frame at `time` with `events`, like a real window would.
+    fn frame(ctx: &egui::Context, time: f64, events: Vec<Event>, run: &mut impl FnMut(&mut egui::Ui)) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            time: Some(time),
+            events,
+            ..RawInput::default()
+        };
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| run(ui));
+        });
+    }
+
+    fn press(pos: Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::default() }
+    }
+
+    /// Clicks (`count` times) at the point `at` picks from the button's and the card's rect;
+    /// returns whether the button was clicked and whether the card was double-clicked.
+    fn click(count: usize, at: impl Fn(Rect, Rect) -> Pos2) -> (bool, bool) {
+        let ctx = egui::Context::default();
+        let (button_rect, card_rect) = (Cell::new(Rect::NOTHING), Cell::new(Rect::NOTHING));
+        let (button, double) = (Cell::new(false), Cell::new(false));
+        let mut run = |ui: &mut egui::Ui| {
+            let card = super::clickable_card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Arbeitsplatz");
+                    let b = ui.button("Bearbeiten");
+                    button_rect.set(b.rect);
+                    button.set(button.get() || b.clicked());
+                });
+            });
+            card_rect.set(card.response.rect);
+            double.set(double.get() || card.response.double_clicked());
+        };
+        frame(&ctx, 0.0, vec![], &mut run);
+        frame(&ctx, 0.1, vec![], &mut run);
+        let pos = at(button_rect.get(), card_rect.get());
+        let mut time = 0.2;
+        frame(&ctx, time, vec![Event::PointerMoved(pos)], &mut run);
+        for _ in 0..count {
+            for pressed in [true, false] {
+                time += 0.05;
+                frame(&ctx, time, vec![press(pos, pressed)], &mut run);
+            }
+        }
+        frame(&ctx, time + 0.05, vec![], &mut run);
+        (button.get(), double.get())
+    }
+
+    /// The buttons on a card in the list took no clicks (the card's double click lay on top).
+    #[test]
+    fn a_button_on_a_clickable_card_gets_its_click() {
+        assert_eq!(click(1, |button, _| button.center()), (true, false));
+    }
+
+    #[test]
+    fn a_double_click_on_the_card_itself_is_seen() {
+        let (_, double) = click(2, |_, card| card.right_bottom() - Vec2::splat(4.0));
+        assert!(double);
+    }
 }
