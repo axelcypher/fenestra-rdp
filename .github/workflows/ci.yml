@@ -52,6 +52,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: openssl
+        # The check needs it for the subject and purpose of the certificate; the runner on helen
+        # may lack it.
+        run: command -v openssl > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q openssl; }
       - name: Check
         run: ./.github/scripts/check-signing.sh
 
