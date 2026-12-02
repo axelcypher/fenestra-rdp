@@ -9,7 +9,8 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, SendInput,
+    GetDoubleClickTime, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_SCANCODE, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
@@ -318,4 +319,11 @@ pub fn open_url(url: &str) {
             SW_SHOWNORMAL,
         );
     }
+}
+
+/// How long a double click may take, in seconds, as set in Windows (500 ms by default).
+pub fn double_click_time() -> Option<f64> {
+    // SAFETY: GetDoubleClickTime takes no arguments and only reads a setting of the user.
+    let ms = unsafe { GetDoubleClickTime() };
+    (ms > 0).then(|| f64::from(ms) / 1000.0)
 }

@@ -44,10 +44,13 @@ minimiert), und der Statustext des Passworts ist gegen den Plan getestet. Die Te
 Reviews stecken in den regulären Tests. Keine Punkte offen.
 
 Knöpfe der Liste und Status beim Verbinden (PR #2): bestanden mit 8.8 in Versuch 2 (Versuch 1:
-8.2). Offen sind zwei niedrige Befunde, die der nächste PR (Auto-Update) mitnimmt: FR2-N1 (ein
-Dreifachklick oder ein langsamer Doppelklick zwischen 0.3 und 0.5 s auf „Verbinden“ trennt
-gleich wieder) und FR2-N2 (Kleinigkeiten in Kommentaren und `docs/architecture.md`). Die Tests
-aus Versuch 2 liegen unter `review-tests/`. Behoben für Versuch 2: FR1-M1 (der zweite Klick eines Doppelklicks auf „Verbinden“ trennt nicht,
+8.2). Die zwei niedrigen Befunde sind im PR des Auto-Updates behoben: FR2-N1 (ein Dreifachklick
+oder ein langsamer Doppelklick auf „Verbinden“ trennt nicht mehr gleich wieder:
+`kit::single_click` verwirft auch Dreifachklicks, die Doppelklickzeit kommt aus Windows,
+`platform::double_click_time`; beide Fälle stehen in den Tests von `ui::kit`) und FR2-N2
+(Kommentare zu `Launch::title` und `args::reach`, Umbrüche und der ungültige `/port:` in
+`docs/architecture.md`). Die übrigen Tests aus Versuch 2 bauen Code nach, den die regulären
+Tests schon abdecken; sie bleiben unter `review-tests/`. Keine Punkte offen. Behoben für Versuch 2: FR1-M1 (der zweite Klick eines Doppelklicks auf „Verbinden“ trennt nicht,
 `kit::single_click`), FR1-M2 (die Labels der Karte sind nicht auswählbar, ein Doppelklick auf
 den Namen verbindet), FR1-N1 (*Neu verbinden* prüft den Rechner erneut; der Beenden-Dialog nennt
 Verbindungen in der Prüfung), FR1-N2 (`/port:` gilt für die Prüfung, ein eigenes `/v:` lässt

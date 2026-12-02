@@ -221,6 +221,9 @@ fn toolbar_id(id: u64) -> ViewportId {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>, options: Options) -> Self {
         theme::install(&cc.egui_ctx);
+        if let Some(delay) = platform::double_click_time() {
+            cc.egui_ctx.options_mut(|o| o.input_options.max_double_click_delay = delay);
+        }
         let has_icons = theme::install_fonts(&cc.egui_ctx, &theme::windows_font_dir());
         let main_window = main_window_handle(cc);
         let config_path = crate::config::config_path();

@@ -157,9 +157,13 @@ mod fallback {
     }
     pub fn restore(_hwnd: Hwnd) {}
     pub fn style_main_window(_hwnd: Hwnd, _dark: bool) {}
+    pub fn open_url(_url: &str) {}
+    /// egui's own time.
+    pub fn double_click_time() -> Option<f64> {
+        None
+    }
     /// Elsewhere the error goes to stderr.
     #[allow(clippy::print_stderr)]
-    pub fn open_url(_url: &str) {}
     pub fn error_box(title: &str, text: &str) {
         eprintln!("{title}: {text}");
     }

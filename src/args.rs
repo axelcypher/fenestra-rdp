@@ -59,8 +59,8 @@ pub fn window_title(profile: &Profile) -> String {
 }
 
 /// Where Fenestra checks, before FreeRDP starts, that the computer answers: host and port of
-/// `/v:`, or the port of a `/port:` in the extra arguments (it comes after Fenestra's `/v:` and
-/// wins). `None` when the extra arguments route the connection through a gateway or proxy, to a
+/// `/v:`, or the port of a `/port:` in the extra arguments (FreeRDP applies `/port:` after
+/// everything else, so it always wins). `None` when the extra arguments route the connection through a gateway or proxy, to a
 /// Hyper-V console (`/vmconnect`) or to another computer (`/v:`), or name a port FreeRDP would
 /// not take: then FreeRDP itself finds out.
 pub fn reach(profile: &Profile) -> Option<(String, u16)> {

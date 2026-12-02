@@ -49,11 +49,12 @@ pub fn clickable_card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::I
     })
 }
 
-/// Whether `response` was clicked once: the second click of a double click does not count. A
-/// button that is replaced by another one at the same place after a click (*Verbinden* by
-/// *Trennen*) does not take the second click of a double click as its own.
+/// Whether `response` was clicked once: the further clicks of a double or triple click do not
+/// count. A button that is replaced by another one at the same place after a click (*Verbinden*
+/// by *Trennen*) does not take them as its own. How long a double click may take comes from
+/// Windows (`platform::double_click_time`, set in `App::new`).
 pub fn single_click(response: &egui::Response) -> bool {
-    response.clicked() && !response.double_clicked()
+    response.clicked() && !response.double_clicked() && !response.triple_clicked()
 }
 
 /// A row of a card: the label in a column of [`LABEL_WIDTH`], the field to its right, a help line
@@ -289,7 +290,16 @@ mod tests {
     /// Clicks (`count` times) at the point `at` picks from the rects of a card like a row of the
     /// list (a name and a button).
     fn click(count: usize, at: impl Fn(Rects) -> Pos2) -> Clicks {
+        click_slowly(count, 0.05, None, at)
+    }
+
+    /// [`click`] with `gap` seconds between presses and releases, and the double click time
+    /// `delay` (egui's 0.3 s without).
+    fn click_slowly(count: usize, gap: f64, delay: Option<f64>, at: impl Fn(Rects) -> Pos2) -> Clicks {
         let ctx = egui::Context::default();
+        if let Some(delay) = delay {
+            ctx.options_mut(|o| o.input_options.max_double_click_delay = delay);
+        }
         let rects = Cell::new(Rects { label: Rect::NOTHING, button: Rect::NOTHING, card: Rect::NOTHING });
         let clicks = Cell::new(Clicks::default());
         let mut run = |ui: &mut egui::Ui| {
@@ -315,11 +325,11 @@ mod tests {
         frame(&ctx, time, vec![Event::PointerMoved(pos)], &mut run);
         for _ in 0..count {
             for pressed in [true, false] {
-                time += 0.05;
+                time += gap;
                 frame(&ctx, time, vec![press(pos, pressed)], &mut run);
             }
         }
-        frame(&ctx, time + 0.05, vec![], &mut run);
+        frame(&ctx, time + gap, vec![], &mut run);
         clicks.get()
     }
 
@@ -346,5 +356,10 @@ mod tests {
     fn a_double_click_on_a_button_is_one_single_click() {
         let clicks = click(2, |r| r.button.center());
         assert_eq!((clicks.button, clicks.single, clicks.double), (2, 1, false));
+        assert_eq!(click(3, |r| r.button.center()).single, 1, "a triple click is one click too");
+        assert_eq!(click(4, |r| r.button.center()).single, 1);
+        // Windows allows 0.5 s by default; with that time a slow double click is one click.
+        assert_eq!(click_slowly(2, 0.2, None, |r| r.button.center()).single, 2, "egui alone: two clicks");
+        assert_eq!(click_slowly(2, 0.2, Some(0.5), |r| r.button.center()).single, 1);
     }
 }
