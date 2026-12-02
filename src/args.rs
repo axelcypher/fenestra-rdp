@@ -46,14 +46,19 @@ const TITLE_SUFFIX: &str = " - Fenestra";
 
 /// The title of the last `/t:` (`/title:`) of the extra arguments, as FreeRDP takes the last one;
 /// `None` when there is none or its value is empty (then Fenestra's own `/t:` follows and wins).
+/// Spelled exactly so: FreeRDP reads option names case-sensitively, so `/T:` or `-t:` is no title
+/// for it, and Fenestra's own `/t:` must still come.
 fn own_title(profile: &Profile) -> Option<String> {
     profile
         .extra_args
         .iter()
         .rev()
-        .map(|arg| name_value(arg))
-        .find(|(name, _)| name == "t" || name == "title")
-        .and_then(|(_, value)| value.filter(|v| !v.trim().is_empty()).map(str::to_owned))
+        .find_map(|arg| {
+            let arg = arg.trim();
+            arg.strip_prefix("/t:").or_else(|| arg.strip_prefix("/title:"))
+        })
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
 }
 
 /// The title of the session window: the `/t:` (`/title:`) of the extra arguments, otherwise
@@ -317,6 +322,11 @@ mod tests {
         let p = Profile { extra_args: vec!["/title:Arbeit".into()], ..p };
         assert_eq!(window_title(&p), "Arbeit");
         assert_eq!(arguments(&p).iter().filter(|a| a.starts_with("/t")).count(), 1);
+        // VT2-N1: a long name gives a long title, which is read into a buffer that holds it.
+        let p = Profile { name: "x".repeat(250), extra_args: Vec::new(), ..p };
+        let units = window_title(&p).encode_utf16().count();
+        assert_eq!(units, 261);
+        assert!(crate::platform::title_capacity(units) > units);
     }
 
     /// The title FreeRDP sets for these arguments: the value of the last `/t:` or `/title:`, an
@@ -340,6 +350,8 @@ mod tests {
             &["/t:", "/title:Zweiter"],
             &["/t:Erster", "/title:Zweiter"],
             &["/t:Erster", "/title:"],
+            &["/T:Groß"],
+            &["-t:Minus"],
         ] {
             let p = Profile {
                 name: "Ä'\"ß €".into(),

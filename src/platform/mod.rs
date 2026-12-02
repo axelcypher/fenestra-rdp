@@ -81,11 +81,14 @@ pub fn is_session_title(window: &str, title: &str) -> bool {
     window == title
 }
 
+/// The longest window title Fenestra reads, in UTF-16 units; a longer expected title never matches.
+pub const MAX_TITLE: usize = 32_768;
+
 /// How many UTF-16 units Fenestra reads of a window title when it looks for a title of `expected`
-/// units: at least 256, and always more than `expected`, so that a longer title never looks
-/// equal after being cut (review vollbild-taskleiste VT2-N1: a long profile name).
+/// units: at least 256, more than `expected` (so that a longer title never looks equal after being
+/// cut; review vollbild-taskleiste VT2-N1, a long profile name), at most [`MAX_TITLE`].
 pub fn title_capacity(expected: usize) -> usize {
-    expected.saturating_add(2).max(256)
+    expected.saturating_add(2).clamp(256, MAX_TITLE)
 }
 
 /// The session window among the windows of a FreeRDP process: the largest window with the
@@ -299,7 +302,7 @@ mod tests {
         assert_eq!(title_capacity(0), 256);
         // A name of 250 characters with " - Fenestra": the whole title and one unit more.
         assert!(title_capacity(261) > 261);
-        assert_eq!(title_capacity(usize::MAX), usize::MAX);
+        assert_eq!(title_capacity(usize::MAX), MAX_TITLE);
     }
 
     #[test]
@@ -415,6 +418,99 @@ mod tests {
     fn outside_windows_adopting_does_nothing_and_a_shortcut_is_an_error() {
         assert_eq!(adopt_window(1), Ok(()));
         assert!(send_shortcut(1, 7, Shortcut::Fullscreen).is_err());
+    }
+
+    /// Splits a command line as the C runtime (since VS 2008) and `CommandLineToArgvW` do: the program
+    /// up to the next quote when it starts with one, then arguments separated by spaces or tabs;
+    /// 2n backslashes before a quote give n and the quote toggles, 2n+1 give n and a literal quote,
+    /// `""` inside quotes is a literal quote, other backslashes are literal.
+    fn split(line: &str) -> (String, Vec<String>) {
+        let c: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        let mut program = String::new();
+        if c.first() == Some(&'"') {
+            i = 1;
+            while i < c.len() && c[i] != '"' {
+                program.push(c[i]);
+                i += 1;
+            }
+            i += 1;
+        } else {
+            while i < c.len() && c[i] != ' ' && c[i] != '\t' {
+                program.push(c[i]);
+                i += 1;
+            }
+        }
+        let mut args = Vec::new();
+        loop {
+            while i < c.len() && (c[i] == ' ' || c[i] == '\t') {
+                i += 1;
+            }
+            if i >= c.len() {
+                break;
+            }
+            let mut arg = String::new();
+            let mut quoted = false;
+            while i < c.len() {
+                match c[i] {
+                    ' ' | '\t' if !quoted => break,
+                    '\\' => {
+                        let start = i;
+                        while i < c.len() && c[i] == '\\' {
+                            i += 1;
+                        }
+                        let n = i - start;
+                        if i < c.len() && c[i] == '"' {
+                            arg.extend(std::iter::repeat_n('\\', n / 2));
+                            if n % 2 == 1 {
+                                arg.push('"');
+                                i += 1;
+                            }
+                        } else {
+                            arg.extend(std::iter::repeat_n('\\', n));
+                        }
+                    }
+                    '"' => {
+                        if quoted && c.get(i + 1) == Some(&'"') {
+                            arg.push('"');
+                            i += 2;
+                        } else {
+                            quoted = !quoted;
+                            i += 1;
+                        }
+                    }
+                    other => {
+                        arg.push(other);
+                        i += 1;
+                    }
+                }
+            }
+            args.push(arg);
+        }
+        (program, args)
+    }
+
+    /// From the review vollbild-taskleiste (attempt 2): every string of up to four characters from an alphabet with the hard cases (space, tab,
+    /// quote, backslash, a letter, an umlaut), alone and in pairs, comes back unchanged.
+    #[test]
+    fn command_lines_split_back_into_the_same_arguments() {
+        let alphabet = ['a', ' ', '\t', '"', '\\', 'ü'];
+        let mut words = vec![String::new()];
+        let mut last = vec![String::new()];
+        for _ in 0..4 {
+            last = last.iter().flat_map(|w| alphabet.iter().map(move |c| format!("{w}{c}"))).collect();
+            words.extend(last.iter().cloned());
+        }
+        let program = r"C:\Program Files\FreeRDP\freerdp-sdl3.exe";
+        for w in &words {
+            let line = command_line(program, &[w]);
+            assert_eq!(split(&line), (program.to_owned(), vec![w.clone()]), "{w:?} as {line}");
+        }
+        for (a, b) in words.iter().step_by(7).zip(words.iter().rev().step_by(5)) {
+            let line = command_line(program, &[a, b, "/args-from:stdin"]);
+            let expected = vec![a.clone(), b.clone(), "/args-from:stdin".to_owned()];
+            assert_eq!(split(&line), (program.to_owned(), expected), "{a:?} {b:?} as {line}");
+        }
     }
 
     #[test]
