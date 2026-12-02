@@ -15,6 +15,12 @@ Alle nennenswerten Änderungen an Fenestra. Format nach
   von FreeRDP für die Sitzung. Jetzt prüft Fenestra vor jedem Start (auch bei „Neu verbinden“),
   ob der Rechner antwortet, zählt nur das Sitzungsfenster als verbunden und minimiert sich erst
   dann.
+- Der Knopf „Vollbild“ der Toolbar wechselte nicht zwischen Vollbild und Fenster: FreeRDP las die
+  Umschalttaste erst, als sie schon wieder losgelassen war. Die Tasten kommen jetzt mit kurzer
+  Pause und nur, solange die Sitzung im Vordergrund ist.
+- Während einer Verbindung zeigte die Taskleiste einen eigenen Knopf von FreeRDP. Die Fenster von
+  FreeRDP liegen jetzt unter Fenestras Knopf und tragen Fenestras Symbol. Eine früher angeheftete
+  Fenestra einmal neu anheften.
 
 ### Hinzugefügt
 

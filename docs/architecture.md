@@ -69,8 +69,28 @@ Sitzung nicht die Tastatur nimmt, und meldet es dem Wächter (`Control::set_tool
 vorher los. Fensteraufrufe des Wächters auf Fenster anderer Threads warten nicht auf deren
 Nachrichtenschleife (`ShowWindowAsync`, `SWP_ASYNCWINDOWPOS`, Titel über
 `InternalGetWindowText`). Sonst könnte der UI-Thread, der beim Zeichnen der Toolbar die Sperre
-braucht, und der Wächter, der auf eine Antwort des UI-Threads wartet, einander blockieren. Vollbild und Fangen sendet sie als FreeRDPs Tastenkürzel (rechte
-Umschalttaste + Enter bzw. G, Scancodes) an das Sitzungsfenster.
+braucht, und der Wächter, der auf eine Antwort des UI-Threads wartet, einander blockieren.
+
+**Tastenkürzel:** Vollbild und Fangen sendet die Toolbar als FreeRDPs Tastenkürzel (rechte
+Umschalttaste + Enter bzw. G, Scancodes, `platform::send_shortcut`), in einem eigenen Thread und
+mit 50 ms Pause zwischen den vier Tastenereignissen (`KEY_GAP`). Der SDL-Client liest die
+Umschalttaste bis FreeRDP 3.16 mit `SDL_GetModState()`, also nach allen schon eingereihten
+Ereignissen: In einem Zug gesendet war sie beim Enter schon wieder los, und das Kürzel kam als
+normale Tasten in der Sitzung an. Gesendet wird nur, solange ein Fenster des FreeRDP-Prozesses im
+Vordergrund ist (bis zu 400 ms nach `SetForegroundWindow`), damit die Tasten nie in einem anderen
+Programm landen; eine einmal gedrückte Umschalttaste wird immer wieder losgelassen. Ein zweiter
+Klick während des Sendens wird ignoriert, ein Fehlschlag steht im Protokoll.
+
+**Taskleiste:** Fenestra nimmt beim Start die Kennung `Latinum.Fenestra`
+(`SetCurrentProcessExplicitAppUserModelID`, `platform::APP_ID`) und gibt sie jedem Fenster des
+FreeRDP-Prozesses (Sitzung, Dialoge, ein Fenster je Monitor), sobald der Wächter es sieht
+(`platform::adopt_window`: `PKEY_AppUserModel_ID` über `SHGetPropertyStoreForWindow`, dazu
+`RelaunchCommand` auf `fenestra.exe` und Fenestras Symbol per `WM_SETICON`). Diese Fenster liegen
+dann unter Fenestras Taskleistenknopf mit Fenestras Symbol; einen Knopf von FreeRDP gibt es nur
+für die bis zu 150 ms bis zum nächsten Durchlauf. Angeheftet startet ein Sitzungsfenster Fenestra.
+Die Eigenschaften werden beim Schließen nicht entfernt (Microsoft empfiehlt es, um sie
+freizugeben): FreeRDP schließt seine Fenster selbst, und vorher entfernt würde kurz FreeRDPs
+eigener Knopf auftauchen; übrig bleiben einige Bytes je Fenster.
 
 ## Updates
 
@@ -110,6 +130,10 @@ einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befe
   Versionen werden abgelehnt.
 * **Nur `freerdp-sdl3.exe`**: dessen Tastenkürzel (Standard: rechte Umschalttaste) und Exitcodes
   sind bekannt. Geänderte Kürzel in `sdl-freerdp.json` kennt Fenestra nicht.
+* **Eigene Kennung in der Taskleiste** (`Latinum.Fenestra`) statt der, die Windows aus dem Pfad
+  von `fenestra.exe` bildet: Nur eine feste Kennung lässt sich auch FreeRDPs Fenstern geben. Eine
+  vor dieser Version angeheftete Fenestra gehört deshalb nicht mehr zum laufenden Programm und
+  wird einmal neu angeheftet.
 * **Titelleiste von Windows**, per DWM im Farbton der Seite (dunkel oder hell), statt einer
   eigenen gezeichneten Titelleiste wie bei Tessera: weniger Code für ein kleines Werkzeug.
 * **Design** wie Tessera: Farben, Größen und Schriften (Segoe UI Variable, Segoe Fluent Icons)

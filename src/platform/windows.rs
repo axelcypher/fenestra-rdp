@@ -1,6 +1,9 @@
 //! The Windows calls of [`super`].
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, PROPERTYKEY, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
@@ -8,18 +11,26 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
 };
+use windows::Win32::Storage::EnhancedStorage::{
+    PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand, PKEY_AppUserModel_RelaunchDisplayNameResource,
+};
+use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_SCANCODE, SendInput,
 };
+use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
+use windows::Win32::UI::Shell::{SHStrDupW, SetCurrentProcessExplicitAppUserModelID};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_TOPMOST, InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, MB_ICONERROR,
-    MB_OK, MessageBoxW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync,
-    WM_CLOSE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    CreateIcon, EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOPMOST, ICON_BIG, ICON_SMALL, InternalGetWindowText, IsIconic, IsWindow,
+    IsWindowVisible, MB_ICONERROR, MB_OK, MessageBoxW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
+    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
+    SetWindowPos, ShowWindowAsync, WM_CLOSE, WM_SETICON, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
-use windows::core::BOOL;
+use windows::core::{BOOL, HSTRING};
 
 use super::{Candidate, Hwnd, RIGHT_SHIFT_SCAN, Rect, Shortcut};
 
@@ -157,16 +168,157 @@ fn key(scan: u16, up: bool) -> INPUT {
     }
 }
 
-/// Sends FreeRDP's shortcut to the session window `h`: brings it to the foreground (the click on
-/// the toolbar did not take it away, the toolbar never activates) and types right Shift + key.
-pub fn send_shortcut(h: Hwnd, shortcut: Shortcut) {
-    // SAFETY: SetForegroundWindow accepts any handle; it may refuse, then the keys go to the
-    // window in the foreground, which is the session window when the toolbar is shown.
-    let _ = unsafe { SetForegroundWindow(hwnd(h)) };
-    let scan = shortcut.scan_code();
-    let inputs = [key(RIGHT_SHIFT_SCAN, false), key(scan, false), key(scan, true), key(RIGHT_SHIFT_SCAN, true)];
+/// Types one key event (scan code, down or up).
+fn send_key(scan: u16, up: bool) {
+    let inputs = [key(scan, up)];
     // SAFETY: `inputs` is a valid slice of INPUT structures of the size passed.
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
+}
+
+/// Sends FreeRDP's shortcut to the session of the FreeRDP process `pid`: brings its window `h` to
+/// the foreground if another program is there (the click on the toolbar does not take it away,
+/// the toolbar never activates), waits up to [`super::FOREGROUND_WAIT`] for it, and then types
+/// right Shift + key with [`super::KEY_GAP`] between the events. Blocks for about 200 ms, so it
+/// runs on a thread of its own.
+///
+/// Sends nothing while another program is in the foreground, so that the keys never reach it;
+/// once right Shift is down it is always released again.
+pub fn send_shortcut(h: Hwnd, pid: u32, shortcut: Shortcut) -> Result<(), String> {
+    if foreground_pid() != Some(pid) {
+        // SAFETY: SetForegroundWindow accepts any handle; Windows may refuse it.
+        let _ = unsafe { SetForegroundWindow(hwnd(h)) };
+        let since = Instant::now();
+        while foreground_pid() != Some(pid) {
+            if since.elapsed() > super::FOREGROUND_WAIT {
+                return Err(
+                    "Die Sitzung ließ sich nicht in den Vordergrund holen; das Tastenkürzel wurde nicht gesendet."
+                        .to_owned(),
+                );
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    let scan = shortcut.scan_code();
+    send_key(RIGHT_SHIFT_SCAN, false);
+    std::thread::sleep(super::KEY_GAP);
+    if foreground_pid() != Some(pid) {
+        send_key(RIGHT_SHIFT_SCAN, true);
+        return Err("Ein anderes Programm kam in den Vordergrund; das Tastenkürzel wurde abgebrochen.".to_owned());
+    }
+    send_key(scan, false);
+    std::thread::sleep(super::KEY_GAP);
+    send_key(scan, true);
+    std::thread::sleep(super::KEY_GAP);
+    send_key(RIGHT_SHIFT_SCAN, true);
+    Ok(())
+}
+
+/// Fenestra's icon as a Windows icon, made once by [`set_app_identity`]; kept until Fenestra ends
+/// (icons are shared by all programs of the session, FreeRDP's windows show it).
+static ICON: OnceLock<isize> = OnceLock::new();
+
+/// Takes [`super::APP_ID`] for this process and makes Fenestra's icon (RGBA, `width` × `height`)
+/// for FreeRDP's windows. Called once before the first window opens.
+pub fn set_app_identity(rgba: &[u8], width: u32, height: u32) {
+    let id = HSTRING::from(super::APP_ID);
+    // SAFETY: `id` lives until the call returns; a refusal leaves Windows' own grouping.
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&id) };
+    if let Some(icon) = create_icon(rgba, width, height) {
+        let _ = ICON.set(icon);
+    }
+}
+
+/// A 32-bit icon from RGBA pixels (the alpha channel makes the shape, the AND mask is empty).
+fn create_icon(rgba: &[u8], width: u32, height: u32) -> Option<isize> {
+    let pixels = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?;
+    if pixels == 0 || rgba.len() != pixels.checked_mul(4)? {
+        return None;
+    }
+    let bgra: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect();
+    // The AND mask has one bit per pixel, each row padded to 16 bits.
+    let row = usize::try_from(width.div_ceil(16) * 2).ok()?;
+    let mask = vec![0u8; row.checked_mul(usize::try_from(height).ok()?)?];
+    let (w, h) = (i32::try_from(width).ok()?, i32::try_from(height).ok()?);
+    // SAFETY: both buffers have the sizes CreateIcon reads for a 32-bit icon of w × h pixels.
+    let icon = unsafe { CreateIcon(None, w, h, 1, 32, mask.as_ptr(), bgra.as_ptr()) }.ok()?;
+    Some(icon.0 as isize)
+}
+
+/// COM for the calls of one function on this thread; uninitialized again when dropped if this
+/// call initialized it.
+struct Com(bool);
+
+impl Com {
+    fn init() -> Self {
+        // SAFETY: plain initialization for this thread; an apartment of another kind already set
+        // up (RPC_E_CHANGED_MODE) is left as it is.
+        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        Self(initialized)
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            // SAFETY: balances the successful CoInitializeEx of `init` on the same thread.
+            unsafe { CoUninitialize() };
+        }
+    }
+}
+
+/// Sets the text property `key` of a window's property store.
+fn set_text(store: &IPropertyStore, key: &PROPERTYKEY, value: &str) -> windows::core::Result<()> {
+    let wide = HSTRING::from(value);
+    // SAFETY: SHStrDupW copies the string into memory from CoTaskMemAlloc, which PropVariantClear
+    // frees below.
+    let copy = unsafe { SHStrDupW(&wide) }?;
+    let mut value = PROPVARIANT::default();
+    // SAFETY: writes type and string of a zeroed PROPVARIANT (plain data, nothing to drop); the
+    // PROPVARIANT owns the copy from here on.
+    unsafe {
+        (*value.Anonymous.Anonymous).vt = VT_LPWSTR;
+        (*value.Anonymous.Anonymous).Anonymous.pwszVal = copy;
+    }
+    // SAFETY: key and value are valid for the call; the store keeps its own copy.
+    let result = unsafe { store.SetValue(key, &raw const value) };
+    // SAFETY: frees the copy; `value` is not used afterwards.
+    let _ = unsafe { PropVariantClear(&raw mut value) };
+    result
+}
+
+/// `"<path of fenestra.exe>"`, what a pinned session window starts.
+fn relaunch_command() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    Some(format!("\"{}\"", exe.display()))
+}
+
+/// Makes the FreeRDP window `h` look like Fenestra's in the taskbar: [`super::APP_ID`] (its
+/// button joins Fenestra's), Fenestra as what pinning it starts, and Fenestra's icon.
+///
+/// The properties are not removed when the window closes (Microsoft asks for that to free them):
+/// FreeRDP closes its windows itself, and removing them before Fenestra asks it to close would
+/// show FreeRDP's own button for a moment. What stays is a few bytes per window.
+pub fn adopt_window(h: Hwnd) -> Result<(), String> {
+    let h = hwnd(h);
+    if let Some(&icon) = ICON.get() {
+        for size in [ICON_SMALL, ICON_BIG] {
+            // SAFETY: posting WM_SETICON with our icon to a window of another process; the icon
+            // lives until Fenestra ends. Posted, so a hanging FreeRDP cannot hold the watcher.
+            let _ = unsafe { PostMessageW(Some(h), WM_SETICON, WPARAM(size as usize), LPARAM(icon)) };
+        }
+    }
+    let _com = Com::init();
+    let named = || -> windows::core::Result<()> {
+        // SAFETY: SHGetPropertyStoreForWindow accepts any window handle and fails for a vanished
+        // one; COM is initialized above and outlives the store.
+        let store: IPropertyStore = unsafe { SHGetPropertyStoreForWindow(h) }?;
+        if let Some(command) = relaunch_command() {
+            set_text(&store, &PKEY_AppUserModel_RelaunchCommand, &command)?;
+            set_text(&store, &PKEY_AppUserModel_RelaunchDisplayNameResource, super::APP_NAME)?;
+        }
+        set_text(&store, &PKEY_AppUserModel_ID, super::APP_ID)
+    };
+    named().map_err(|e| format!("Das Fenster von FreeRDP ließ sich nicht Fenestra zuordnen: {e}"))
 }
 
 /// A visible or hidden top-level window of this process titled exactly `title`.

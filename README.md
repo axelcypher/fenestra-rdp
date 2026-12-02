@@ -34,6 +34,10 @@ solange die Sitzung im Vordergrund ist, und nimmt der Sitzung nie die Tastatur w
 Vollbild und Fangen schickt die Toolbar als FreeRDPs Tastenkürzel (rechte Umschalttaste + Enter
 bzw. + G). Wer diese Kürzel in `sdl-freerdp.json` geändert hat, nutzt dafür die eigenen Tasten.
 
+In der Taskleiste erscheint nur Fenestra: Die Fenster von FreeRDP liegen unter Fenestras Knopf und
+tragen Fenestras Symbol. Wer Fenestra vor dieser Version angeheftet hat, heftet es einmal neu an
+(Fenestra hat jetzt eine eigene Kennung in der Taskleiste).
+
 Pro Verbindung einstellbar: Toolbar automatisch ausblenden, immer zeigen oder aus.
 
 ## Signatur

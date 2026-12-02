@@ -114,6 +114,8 @@ pub struct State {
     /// How many times FreeRDP was started (1 + reconnections).
     pub starts: u32,
     requests: Vec<Request>,
+    /// Whether a shortcut is being typed ([`Control::toggle_fullscreen`]).
+    typing: bool,
 }
 
 impl State {
@@ -177,10 +179,32 @@ impl Control {
         self.shortcut(Shortcut::Grab);
     }
 
+    /// Sends `shortcut` on a thread of its own ([`platform::send_shortcut`] waits between the
+    /// keys); a second click while one is being typed is ignored, so the keys never mix. A
+    /// shortcut that could not be sent is noted in the log.
     fn shortcut(&self, shortcut: Shortcut) {
-        let window = self.state().window;
-        if let Some(w) = window.filter(|w| !w.minimized) {
-            platform::send_shortcut(w.hwnd, shortcut);
+        let target = {
+            let mut s = self.state();
+            match (s.window.filter(|w| !w.minimized), s.pid) {
+                (Some(w), Some(pid)) if !s.typing => {
+                    s.typing = true;
+                    Some((w.hwnd, pid))
+                }
+                _ => None,
+            }
+        };
+        let Some((hwnd, pid)) = target else { return };
+        let control = self.clone();
+        let typing = std::thread::Builder::new().name("fenestra-shortcut".into()).spawn(move || {
+            let result = platform::send_shortcut(hwnd, pid, shortcut);
+            let mut s = control.state();
+            s.typing = false;
+            if let Err(e) = result {
+                s.push_log(&e);
+            }
+        });
+        if typing.is_err() {
+            self.state().typing = false;
         }
     }
 
@@ -258,6 +282,7 @@ impl Session {
             toolbar_shown: false,
             starts: 0,
             requests: Vec::new(),
+            typing: false,
         }));
         let control = Control { state, notify };
         let watcher = Watcher {
@@ -386,6 +411,8 @@ struct Tick {
     reconnect: bool,
     placed: Option<(i32, i32)>,
     raised: Option<Instant>,
+    /// FreeRDP's windows already given Fenestra's identity ([`platform::adopt_window`]).
+    adopted: Vec<Hwnd>,
 }
 
 impl Watcher {
@@ -504,7 +531,9 @@ impl Watcher {
 
     fn watch_window(&self, t: &mut Tick) {
         let Some(pid) = self.control.state().pid else { return };
-        let window = platform::pick_session_window(&platform::session_candidates(pid, &self.title));
+        let candidates = platform::session_candidates(pid, &self.title);
+        self.adopt_windows(&candidates, t);
+        let window = platform::pick_session_window(&candidates);
         let event = {
             let mut s = self.control.state();
             let moved = s.window.map(|w| (w.client, w.minimized)) != window.map(|w| (w.client, w.minimized));
@@ -521,6 +550,22 @@ impl Watcher {
         }
         if self.toolbar_enabled {
             self.place_toolbar(pid, window, t);
+        }
+    }
+
+    /// Gives every new window of FreeRDP (session, dialogs, one per monitor) Fenestra's identity
+    /// in the taskbar, so that only Fenestra's button shows; each window once, a failure is
+    /// noted in the log once.
+    fn adopt_windows(&self, candidates: &[Candidate], t: &mut Tick) {
+        t.adopted.retain(|h| candidates.iter().any(|c| c.hwnd == *h));
+        for c in candidates {
+            if t.adopted.contains(&c.hwnd) {
+                continue;
+            }
+            t.adopted.push(c.hwnd);
+            if let Err(e) = platform::adopt_window(c.hwnd) {
+                self.control.state().push_log(&e);
+            }
         }
     }
 
@@ -604,10 +649,8 @@ mod tests {
         script
     }
 
-    /// I1-N5: a line in the ANSI code page does not end the log.
-    #[test]
-    fn a_line_that_is_not_utf8_does_not_end_the_log() {
-        let state = State {
+    fn idle_state() -> State {
+        State {
             phase: Phase::Starting,
             window: None,
             pid: None,
@@ -617,8 +660,91 @@ mod tests {
             toolbar_shown: false,
             starts: 0,
             requests: Vec::new(),
+            typing: false,
+        }
+    }
+
+    fn control_of(state: State) -> Control {
+        Control { state: Arc::new(Mutex::new(state)), notify: Arc::new(|_| {}) }
+    }
+
+    fn session_window(hwnd: Hwnd, minimized: bool) -> Candidate {
+        Candidate {
+            hwnd,
+            client: crate::platform::Rect::new(0, 0, 800, 600),
+            minimized,
+            fullscreen: false,
+            titled: true,
+        }
+    }
+
+    /// Waits until no shortcut is being typed any more (the thread of `Control::shortcut`).
+    fn wait_until_typed(control: &Control) {
+        let since = Instant::now();
+        while control.state().typing {
+            assert!(since.elapsed() < Duration::from_secs(5), "the shortcut thread did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_shortcut_needs_an_open_session_window() {
+        for (window, pid) in
+            [(None, Some(7)), (Some(session_window(1, true)), Some(7)), (Some(session_window(1, false)), None)]
+        {
+            let control = control_of(State { window, pid, ..idle_state() });
+            control.toggle_fullscreen();
+            let s = control.state();
+            assert!(!s.typing && s.log.is_empty(), "{window:?} {pid:?}");
+        }
+    }
+
+    #[test]
+    fn a_shortcut_is_typed_on_a_thread_and_a_failure_is_logged() {
+        let control = control_of(State { window: Some(session_window(1, false)), pid: Some(7), ..idle_state() });
+        control.toggle_fullscreen();
+        wait_until_typed(&control);
+        // Outside Windows there are no shortcuts: the error ends up in the log.
+        let log: Vec<String> = control.state().log.iter().cloned().collect();
+        assert_eq!(log, ["Tastenkürzel gibt es nur unter Windows."]);
+    }
+
+    #[test]
+    fn a_second_click_while_typing_is_ignored() {
+        let control =
+            control_of(State { window: Some(session_window(1, false)), pid: Some(7), typing: true, ..idle_state() });
+        control.toggle_grab();
+        std::thread::sleep(Duration::from_millis(50));
+        let s = control.state();
+        assert!(s.typing && s.log.is_empty());
+    }
+
+    #[test]
+    fn every_window_of_freerdp_is_adopted_once() {
+        let watcher = Watcher {
+            control: control_of(idle_state()),
+            program: PathBuf::new(),
+            payload: Box::new(|| Ok(Zeroizing::new(String::new()))),
+            reach: None,
+            title: crate::platform::SESSION_TITLE.to_owned(),
+            toolbar_enabled: false,
         };
-        let control = Control { state: Arc::new(Mutex::new(state)), notify: Arc::new(|_| {}) };
+        let mut t = Tick::default();
+        let dialog = Candidate { titled: false, ..session_window(1, false) };
+        watcher.adopt_windows(&[dialog], &mut t);
+        assert_eq!(t.adopted, [1]);
+        watcher.adopt_windows(&[dialog, session_window(2, false)], &mut t);
+        assert_eq!(t.adopted, [1, 2]);
+        // The dialog closed: it is forgotten, the session window stays adopted.
+        watcher.adopt_windows(&[session_window(2, false)], &mut t);
+        assert_eq!(t.adopted, [2]);
+        assert!(watcher.control.state().log.is_empty());
+    }
+
+    /// I1-N5: a line in the ANSI code page does not end the log.
+    #[test]
+    fn a_line_that_is_not_utf8_does_not_end_the_log() {
+        let control = control_of(idle_state());
         read_log(&b"Fehler \xe4\ndanach /p:geheim\n"[..], &control);
         let log: Vec<String> = control.state().log.iter().cloned().collect();
         assert_eq!(log.len(), 2, "{log:?}");

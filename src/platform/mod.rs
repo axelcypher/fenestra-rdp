@@ -1,5 +1,6 @@
 //! What Fenestra does with windows: find the window of a FreeRDP process, minimize or close it,
-//! send it FreeRDP's shortcuts, and keep the toolbar over it.
+//! send it FreeRDP's shortcuts, keep the toolbar over it, and make its windows look like
+//! Fenestra's in the taskbar ([`APP_ID`]).
 //!
 //! The geometry ([`toolbar_origin`], [`pick_session_window`]) is plain code, tested on every
 //! system. The Windows calls are in `windows.rs` (and the updater's WinHTTP client in `http.rs`);
@@ -102,6 +103,24 @@ pub fn toolbar_origin(client: Rect, size: (i32, i32)) -> (i32, i32) {
     (client.left + (client.width() - size.0) / 2, client.top)
 }
 
+/// Fenestra's identity in the taskbar (`AppUserModelID`). Fenestra takes it for its own process
+/// and gives it to every window of the FreeRDP processes it starts, so those windows sit under
+/// Fenestra's taskbar button with Fenestra's icon instead of showing a button of FreeRDP.
+pub const APP_ID: &str = "Latinum.Fenestra";
+
+/// The name a pinned session window starts again under (it starts Fenestra, not FreeRDP).
+pub const APP_NAME: &str = "Fenestra";
+
+/// The pause between the key events of a shortcut. The SDL client reads the modifiers when it
+/// handles a key, after it has taken in every event already queued (`SDL_GetModState` up to
+/// FreeRDP 3.16): sent in one go, right Shift was already up again when Enter was handled, and
+/// the shortcut reached the remote computer as plain keys instead of switching full screen.
+pub const KEY_GAP: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How long [`send_shortcut`] waits for the session to be in the foreground before it gives up
+/// (the keys would otherwise go to another program).
+pub const FOREGROUND_WAIT: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// FreeRDP's shortcuts that the toolbar sends (with the SDL client's modifier, right Shift by
 /// default: `SDL_KeyModMask` in `sdl-freerdp.json`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +161,13 @@ mod fallback {
     }
     pub fn minimize(_hwnd: Hwnd) {}
     pub fn close(_hwnd: Hwnd) {}
-    pub fn send_shortcut(_hwnd: Hwnd, _shortcut: Shortcut) {}
+    pub fn send_shortcut(_hwnd: Hwnd, _pid: u32, _shortcut: Shortcut) -> Result<(), String> {
+        Err("Tastenkürzel gibt es nur unter Windows.".to_owned())
+    }
+    pub fn set_app_identity(_rgba: &[u8], _width: u32, _height: u32) {}
+    pub fn adopt_window(_hwnd: Hwnd) -> Result<(), String> {
+        Ok(())
+    }
     pub fn own_window(_title: &str) -> Option<Hwnd> {
         None
     }
