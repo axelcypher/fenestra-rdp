@@ -51,7 +51,7 @@ env:
 jobs:
   package:
     name: Package (${{ inputs.channel }})
-    runs-on: ${{ fromJSON(vars.CI_RUNNER == 'helen' && '["self-hosted","windows","helen"]' || '"windows-latest"') }}
+    runs-on: windows-latest
     timeout-minutes: 45
     outputs:
       name: ${{ steps.info.outputs.name }}

@@ -24,7 +24,7 @@ concurrency:
 jobs:
   check:
     name: Release or not
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
       publish: ${{ steps.check.outputs.publish }}
@@ -58,7 +58,7 @@ jobs:
     name: Tag and publish
     needs: [check, package]
     if: needs.check.outputs.publish == 'true'
-    runs-on: ${{ vars.CI_RUNNER == 'helen' && 'helen-linux' || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
