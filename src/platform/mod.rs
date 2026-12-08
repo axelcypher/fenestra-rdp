@@ -236,6 +236,69 @@ pub fn command_line(program: &str, args: &[&str]) -> String {
     line
 }
 
+/// The start of the title of the windows the SDL client opens for a moment to measure a monitor
+/// (`SdlWindow::query(<display>)`, FreeRDP's `createDummy`): a small window that goes full screen
+/// on the monitor, whose size then counts as the monitor's. Fenestra leaves them alone
+/// ([`is_probe_title`]): a window minimized or changed while it is measured gives FreeRDP a
+/// wrong monitor size.
+pub const PROBE_TITLE: &str = "SdlWindow::query(";
+
+/// Whether a window titled `title` is one of the SDL client's measuring windows ([`PROBE_TITLE`]).
+pub fn is_probe_title(title: &str) -> bool {
+    title.starts_with(PROBE_TITLE)
+}
+
+/// What Fenestra adds to FreeRDP's environment unless the user's environment sets it already:
+/// `FREERDP_WLROOTS_HACK=1` switches on the SDL client's fallback for a measuring window that
+/// stays at its first size of 64×64 pixels instead of going full screen ([`PROBE_TITLE`]): the
+/// client then takes the size of the monitor from the system. Without it a session over such a
+/// monitor ends before it starts („virtual desktop width must be 200 <= 64“). The client reads
+/// the variable on every system (despite the name, which comes from the compositors the fallback
+/// was first written for); from 3.34 it applies the fallback only to a window smaller than 200
+/// pixels, before that to every full-screen window, whose size is the monitor's anyway. `0`
+/// switches the fallback off.
+pub const FREERDP_ENV: (&str, &str) = ("FREERDP_WLROOTS_HACK", "1");
+
+/// The environment FreeRDP starts with: `parent` and [`FREERDP_ENV`], unless `parent` names that
+/// variable already (in any case: Windows ignores the case of names). Sorted by name without
+/// regard to case, as Windows keeps an environment block.
+pub fn child_environment(
+    parent: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let upper = |name: &std::ffi::OsStr| name.to_string_lossy().to_uppercase();
+    let mut vars: Vec<_> = parent.into_iter().collect();
+    let (name, value) = FREERDP_ENV;
+    if !vars.iter().any(|(n, _)| upper(n) == name) {
+        vars.push((name.into(), value.into()));
+    }
+    vars.sort_by_cached_key(|(n, _)| upper(n));
+    vars
+}
+
+/// `vars` (names and values in UTF-16) as an environment block for `CreateProcessW`
+/// (`CREATE_UNICODE_ENVIRONMENT`): `name=value` for each, each ended by a NUL, and a NUL after the
+/// last (two for no variable at all). `None` if a name is empty or holds `=` after its first
+/// character (Windows names some hidden variables `=C:`), or a name or value holds a NUL.
+pub fn environment_block(vars: &[(Vec<u16>, Vec<u16>)]) -> Option<Vec<u16>> {
+    const NUL: u16 = 0;
+    const EQUALS: u16 = b'=' as u16;
+    let mut block = Vec::with_capacity(vars.iter().map(|(n, v)| n.len() + v.len() + 2).sum::<usize>() + 2);
+    for (name, value) in vars {
+        if name.is_empty() || name[1..].contains(&EQUALS) || name.contains(&NUL) || value.contains(&NUL) {
+            return None;
+        }
+        block.extend_from_slice(name);
+        block.push(EQUALS);
+        block.extend_from_slice(value);
+        block.push(NUL);
+    }
+    if vars.is_empty() {
+        block.push(NUL);
+    }
+    block.push(NUL);
+    Some(block)
+}
+
 #[cfg(not(windows))]
 mod fallback {
     //! Development builds on other systems: no window management.
@@ -291,6 +354,8 @@ pub use fallback::*;
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
+
     use super::*;
 
     fn c(hwnd: Hwnd, w: i32, h: i32, minimized: bool) -> Candidate {
@@ -524,5 +589,53 @@ mod tests {
         let r = Rect::new(10, 20, 30, 60);
         assert_eq!((r.width(), r.height(), r.area()), (20, 40, 800));
         assert_eq!(Rect::new(5, 5, 0, 0).area(), 0);
+    }
+
+    /// The measuring windows of the SDL client are left alone (monitor-64x64): only their title
+    /// counts, not a title that merely contains it.
+    #[test]
+    fn measuring_windows_are_told_apart_by_their_title() {
+        for title in ["SdlWindow::query(2)", "SdlWindow::query(4294967295)"] {
+            assert!(is_probe_title(title), "{title}");
+        }
+        for title in ["helen - Fenestra", "Connecting to 'SdlWindow::query(2)'", "sdlwindow::query(2)", ""] {
+            assert!(!is_probe_title(title), "{title}");
+        }
+    }
+
+    fn env(vars: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
+        vars.iter().map(|(n, v)| ((*n).into(), (*v).into())).collect()
+    }
+
+    /// FreeRDP gets the fallback for a monitor measured at 64×64 (monitor-64x64), unless the user
+    /// set the variable himself, in any case; the result is sorted without regard to case.
+    #[test]
+    fn freerdp_gets_the_monitor_fallback_unless_the_user_chose_otherwise() {
+        let parent = env(&[("Path", r"C:\Windows"), ("=C:", r"C:\Users"), ("APPDATA", r"C:\x")]);
+        let expected =
+            env(&[("=C:", r"C:\Users"), ("APPDATA", r"C:\x"), ("FREERDP_WLROOTS_HACK", "1"), ("Path", r"C:\Windows")]);
+        assert_eq!(child_environment(parent), expected);
+        for own in [("FREERDP_WLROOTS_HACK", "0"), ("freerdp_wlroots_hack", "force")] {
+            let parent = env(&[("Path", r"C:\Windows"), own]);
+            assert_eq!(child_environment(parent.clone()), env(&[own, ("Path", r"C:\Windows")]), "{own:?}");
+        }
+        assert_eq!(child_environment(Vec::new()), env(&[FREERDP_ENV]));
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    #[test]
+    fn an_environment_block_is_built_as_windows_expects() {
+        let vars = vec![(wide("=C:"), wide(r"C:\Users")), (wide("A"), wide("")), (wide("Bä"), wide("1=2"))];
+        let expected: Vec<u16> = wide("=C:=C:\\Users\0A=\0Bä=1=2\0\0");
+        assert_eq!(environment_block(&vars), Some(expected));
+        assert_eq!(environment_block(&[]), Some(vec![0, 0]));
+        for bad in
+            [(wide(""), wide("x")), (wide("A=B"), wide("x")), (wide("A\0"), wide("x")), (wide("A"), wide("x\0y"))]
+        {
+            assert_eq!(environment_block(std::slice::from_ref(&bad)), None, "{bad:?}");
+        }
     }
 }

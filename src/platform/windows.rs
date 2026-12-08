@@ -24,10 +24,10 @@ use windows::Win32::Storage::EnhancedStorage::{
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROCESS_INFORMATION, STARTF_TITLEISAPPID, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_TITLEISAPPID, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -68,7 +68,9 @@ fn title_of(h: HWND, expected: usize) -> Vec<u16> {
     buf[..len].to_vec()
 }
 
-/// The visible top-level windows of the process `pid`.
+/// The visible top-level windows of the process `pid`, without the SDL client's measuring windows
+/// ([`super::is_probe_title`]): Fenestra neither adopts nor minimizes a window that is measuring a
+/// monitor.
 fn windows_of(pid: u32) -> Vec<HWND> {
     struct Search {
         pid: u32,
@@ -81,8 +83,12 @@ fn windows_of(pid: u32) -> Vec<HWND> {
         let mut owner = 0u32;
         // SAFETY: `h` is a window handle EnumWindows passes; `owner` is a valid out pointer.
         unsafe { GetWindowThreadProcessId(h, Some(&raw mut owner)) };
+        if owner != search.pid {
+            return BOOL(1);
+        }
         // SAFETY: as above.
-        if owner == search.pid && unsafe { IsWindowVisible(h) }.as_bool() {
+        let visible = unsafe { IsWindowVisible(h) }.as_bool();
+        if visible && !super::is_probe_title(&String::from_utf16_lossy(&title_of(h, 0))) {
             search.found.push(h);
         }
         BOOL(1)
@@ -405,6 +411,10 @@ fn wide_z(text: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
 /// start (`STARTF_TITLEISAPPID`, `lpTitle`): every window FreeRDP opens joins Fenestra's taskbar
 /// button at once, before [`adopt_window`] gets to it, so no button of FreeRDP flashes up.
 ///
+/// FreeRDP gets Fenestra's environment and [`super::FREERDP_ENV`] ([`super::child_environment`]);
+/// should the block not be buildable (a NUL in a variable, which Windows does not produce), it
+/// gets Fenestra's environment as it is.
+///
 /// Only the three pipe ends are inherited (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), never another
 /// inheritable handle that a different thread of Fenestra holds at that moment (a query of
 /// [`crate::freerdp::query`] keeping FreeRDP's pipe open would never see its end). The other way
@@ -449,6 +459,11 @@ pub fn spawn_as_fenestra(program: &Path, args: &[&str]) -> io::Result<Started> {
     let application = wide_z(program.as_os_str())?;
     let mut command = wide_z(super::command_line(&program.to_string_lossy(), args).as_ref())?;
     let mut app_id = wide_z(super::APP_ID.as_ref())?;
+    let vars: Vec<(Vec<u16>, Vec<u16>)> = super::child_environment(std::env::vars_os())
+        .into_iter()
+        .map(|(name, value)| (name.encode_wide().collect(), value.encode_wide().collect()))
+        .collect();
+    let environment = super::environment_block(&vars);
     let mut info = STARTUPINFOEXW::default();
     info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_TITLEISAPPID;
@@ -459,8 +474,10 @@ pub fn spawn_as_fenestra(program: &Path, args: &[&str]) -> io::Result<Started> {
     info.lpAttributeList = list;
     let mut started = PROCESS_INFORMATION::default();
     // SAFETY: every string is NUL-terminated and lives until the call returns, the command line
-    // is writable as CreateProcessW requires, `info` is a complete STARTUPINFOEXW (hence
-    // EXTENDED_STARTUPINFO_PRESENT) and `started` receives the handles.
+    // is writable as CreateProcessW requires, the environment block (if any) is a complete UTF-16
+    // block (hence CREATE_UNICODE_ENVIRONMENT) that lives until the call returns, `info` is a
+    // complete STARTUPINFOEXW (hence EXTENDED_STARTUPINFO_PRESENT) and `started` receives the
+    // handles.
     unsafe {
         CreateProcessW(
             PCWSTR(application.as_ptr()),
@@ -468,8 +485,8 @@ pub fn spawn_as_fenestra(program: &Path, args: &[&str]) -> io::Result<Started> {
             None,
             None,
             true,
-            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-            None,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            environment.as_ref().map(|block| block.as_ptr().cast()),
             PCWSTR::null(),
             &raw const info.StartupInfo,
             &raw mut started,
@@ -700,5 +717,22 @@ mod tests {
     fn a_missing_program_is_an_error() {
         let error = spawn_as_fenestra(Path::new(r"C:\does\not\exist.exe"), &[]).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
+
+    /// The started program sees Fenestra's environment and the monitor fallback (monitor-64x64),
+    /// or the user's own value of it.
+    #[test]
+    fn a_started_program_gets_the_environment_and_the_monitor_fallback() {
+        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+        let cmd = PathBuf::from(&root).join("System32").join("cmd.exe");
+        let args = ["/d", "/c", "echo", "%FREERDP_WLROOTS_HACK%", "&", "echo", "%SystemRoot%"];
+        let Started { mut process, stdin, mut stdout, stderr: _ } = spawn_as_fenestra(&cmd, &args).unwrap();
+        drop(stdin);
+        let mut out = String::new();
+        stdout.read_to_string(&mut out).unwrap();
+        let fallback = std::env::var("FREERDP_WLROOTS_HACK").unwrap_or_else(|_| "1".to_owned());
+        let lines: Vec<&str> = out.lines().map(str::trim).collect();
+        assert_eq!(lines, [fallback.as_str(), &root.to_string_lossy()], "{out:?}");
+        assert_eq!(wait_for_end(process.as_mut()), Some(0));
     }
 }

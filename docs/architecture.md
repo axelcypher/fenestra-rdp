@@ -103,6 +103,25 @@ Fenestra. Die Eigenschaften werden beim Schließen nicht entfernt (Microsoft emp
 freizugeben): FreeRDP schließt seine Fenster selbst, und vorher entfernt würde das Fenster aus
 Fenestras Gruppe fallen; übrig bleiben einige Bytes je Fenster.
 
+**Monitore messen:** Unter Windows misst der SDL-Client jeden Monitor mit einem kleinen Fenster
+(`SdlWindow::query(<Monitor>)`, 64×64 Pixel), das auf dem Monitor Vollbild wird; dessen Größe
+gilt als die des Monitors. Bleibt es bei 64×64, bricht die Verbindung vor dem Start ab
+(„virtual desktop width must be 200 <= 64“). Zwei Vorkehrungen:
+
+* Fenestra startet FreeRDP mit `FREERDP_WLROOTS_HACK=1` (`platform::FREERDP_ENV`, eigener
+  Umgebungsblock in `spawn_as_fenestra`), außer die Umgebung des Nutzers setzt die Variable schon
+  (`0` schaltet sie ab). Damit nimmt der Client für ein so zu klein gemessenes Fenster die Größe
+  des Monitors vom System (ab 3.34 nur für Fenster unter 200 Pixeln, davor für jedes
+  Vollbildfenster, das ohnehin so groß ist wie sein Monitor). Der Name stammt von den
+  Wayland-Compositors, für die der Ausweg zuerst gebaut wurde; gelesen wird die Variable auf
+  jedem System.
+* Der Wächter lässt diese Messfenster in Ruhe (`platform::is_probe_title`): Er gibt ihnen weder
+  Symbol noch Kennung und minimiert sie nicht mit der Sitzung (auch beim erneuten Messen, wenn
+  während der Sitzung ein Monitor dazukommt).
+
+Warum das Messfenster auf einem Rechner nicht Vollbild wird, ist offen; es trat zuerst am
+08.12.2026 auf einem zweiten Rechner mit `/f /monitors:2` auf.
+
 ## Updates
 
 Nach dem Latinum-Konzept für Auto-Updates. Der Updater (`update::updater::Updater`) läuft in
