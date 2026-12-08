@@ -248,55 +248,78 @@ pub fn is_probe_title(title: &str) -> bool {
     title.starts_with(PROBE_TITLE)
 }
 
-/// What Fenestra adds to FreeRDP's environment unless the user's environment sets it already:
-/// `FREERDP_WLROOTS_HACK=1` switches on the SDL client's fallback for a measuring window that
-/// stays at its first size of 64×64 pixels instead of going full screen ([`PROBE_TITLE`]): the
-/// client then takes the size of the monitor from the system. Without it a session over such a
-/// monitor ends before it starts („virtual desktop width must be 200 <= 64“). The client reads
-/// the variable on every system (despite the name, which comes from the compositors the fallback
-/// was first written for); from 3.34 it applies the fallback only to a window smaller than 200
-/// pixels, before that to every full-screen window, whose size is the monitor's anyway. `0`
-/// switches the fallback off.
+/// What Fenestra adds to FreeRDP's environment when [`fallback_is_exact`] and the user's
+/// environment does not set it already: `FREERDP_WLROOTS_HACK=1` switches on the SDL client's
+/// fallback for a measuring window that stays at its first size of 64×64 pixels instead of going
+/// full screen ([`PROBE_TITLE`]): the client then takes the size of the monitor from the system.
+/// Without it a session over such a monitor ends before it starts („virtual desktop width must be
+/// 200 <= 64“). The client reads the variable on every system (despite the name, which comes from
+/// the compositors the fallback was first written for); from 3.34 it applies the fallback only to
+/// a window smaller than 200 pixels, before that to every full-screen window. `0` switches it off.
 pub const FREERDP_ENV: (&str, &str) = ("FREERDP_WLROOTS_HACK", "1");
 
-/// The environment FreeRDP starts with: `parent` and [`FREERDP_ENV`], unless `parent` names that
-/// variable already (in any case: Windows ignores the case of names). Sorted by name without
-/// regard to case, as Windows keeps an environment block.
+/// Whether the SDL client's fallback ([`FREERDP_ENV`]) measures exactly on monitors of these
+/// effective DPI: only when every monitor runs at 100 % (96 DPI). The fallback multiplies the
+/// monitor's bounds by its scale, but under Windows SDL gives the bounds in pixels already; at
+/// 150 % a monitor of 2560×1440 would count as 3840×2160. No monitor known: no fallback.
+pub fn fallback_is_exact(dpis: &[u32]) -> bool {
+    !dpis.is_empty() && dpis.iter().all(|&dpi| dpi == 96)
+}
+
+/// `name` in upper case one character at a time, as Windows compares the names of variables (a
+/// character whose upper case is longer, like `ß`, stays as it is).
+fn env_key(name: &std::ffi::OsStr) -> String {
+    name.to_string_lossy()
+        .chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(u), None) => u,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// The environment FreeRDP starts with: `parent`, and [`FREERDP_ENV`] when `fallback` and `parent`
+/// does not name that variable already (in any case: Windows ignores the case of names). Sorted
+/// by name without regard to case, as Windows keeps an environment block.
 pub fn child_environment(
     parent: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    fallback: bool,
 ) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
-    let upper = |name: &std::ffi::OsStr| name.to_string_lossy().to_uppercase();
     let mut vars: Vec<_> = parent.into_iter().collect();
     let (name, value) = FREERDP_ENV;
-    if !vars.iter().any(|(n, _)| upper(n) == name) {
+    if fallback && !vars.iter().any(|(n, _)| env_key(n) == name) {
         vars.push((name.into(), value.into()));
     }
-    vars.sort_by_cached_key(|(n, _)| upper(n));
+    vars.sort_by_cached_key(|(n, _)| env_key(n));
     vars
 }
 
 /// `vars` (names and values in UTF-16) as an environment block for `CreateProcessW`
 /// (`CREATE_UNICODE_ENVIRONMENT`): `name=value` for each, each ended by a NUL, and a NUL after the
-/// last (two for no variable at all). `None` if a name is empty or holds `=` after its first
-/// character (Windows names some hidden variables `=C:`), or a name or value holds a NUL.
-pub fn environment_block(vars: &[(Vec<u16>, Vec<u16>)]) -> Option<Vec<u16>> {
+/// last (two for no variable at all). A variable Windows could not hold is left out: an empty
+/// name, a name with `=` after its first character (Windows names some hidden variables `=C:`),
+/// or a NUL in name or value. Windows hands a process none of these, so none is lost in practice.
+pub fn environment_block(vars: &[(Vec<u16>, Vec<u16>)]) -> Vec<u16> {
     const NUL: u16 = 0;
     const EQUALS: u16 = b'=' as u16;
+    let valid = |(name, value): &&(Vec<u16>, Vec<u16>)| {
+        !name.is_empty() && !name[1..].contains(&EQUALS) && !name.contains(&NUL) && !value.contains(&NUL)
+    };
     let mut block = Vec::with_capacity(vars.iter().map(|(n, v)| n.len() + v.len() + 2).sum::<usize>() + 2);
-    for (name, value) in vars {
-        if name.is_empty() || name[1..].contains(&EQUALS) || name.contains(&NUL) || value.contains(&NUL) {
-            return None;
-        }
+    for (name, value) in vars.iter().filter(valid) {
         block.extend_from_slice(name);
         block.push(EQUALS);
         block.extend_from_slice(value);
         block.push(NUL);
     }
-    if vars.is_empty() {
+    if block.is_empty() {
         block.push(NUL);
     }
     block.push(NUL);
-    Some(block)
+    block
 }
 
 #[cfg(not(windows))]
@@ -607,19 +630,36 @@ mod tests {
         vars.iter().map(|(n, v)| ((*n).into(), (*v).into())).collect()
     }
 
-    /// FreeRDP gets the fallback for a monitor measured at 64×64 (monitor-64x64), unless the user
-    /// set the variable himself, in any case; the result is sorted without regard to case.
+    /// FreeRDP gets the fallback for a monitor measured at 64×64 (monitor-64x64) when it measures
+    /// exactly, unless the user set the variable himself, in any case; the result is sorted
+    /// without regard to case.
     #[test]
     fn freerdp_gets_the_monitor_fallback_unless_the_user_chose_otherwise() {
         let parent = env(&[("Path", r"C:\Windows"), ("=C:", r"C:\Users"), ("APPDATA", r"C:\x")]);
         let expected =
             env(&[("=C:", r"C:\Users"), ("APPDATA", r"C:\x"), ("FREERDP_WLROOTS_HACK", "1"), ("Path", r"C:\Windows")]);
-        assert_eq!(child_environment(parent), expected);
+        assert_eq!(child_environment(parent.clone(), true), expected);
+        let sorted = env(&[("=C:", r"C:\Users"), ("APPDATA", r"C:\x"), ("Path", r"C:\Windows")]);
+        assert_eq!(child_environment(parent, false), sorted);
         for own in [("FREERDP_WLROOTS_HACK", "0"), ("freerdp_wlroots_hack", "force")] {
             let parent = env(&[("Path", r"C:\Windows"), own]);
-            assert_eq!(child_environment(parent.clone()), env(&[own, ("Path", r"C:\Windows")]), "{own:?}");
+            assert_eq!(child_environment(parent.clone(), true), env(&[own, ("Path", r"C:\Windows")]), "{own:?}");
         }
-        assert_eq!(child_environment(Vec::new()), env(&[FREERDP_ENV]));
+        assert_eq!(child_environment(Vec::new(), true), env(&[FREERDP_ENV]));
+        // One character at a time, as Windows compares names: ß has no single upper case.
+        let parent = env(&[("Straße", "b"), ("STRASSE", "a"), ("straSSe", "c")]);
+        let names: Vec<_> = child_environment(parent, false).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["STRASSE", "straSSe", "Straße"]);
+    }
+
+    /// The fallback multiplies by the monitor's scale, which is only exact at 100 % (96 DPI).
+    #[test]
+    fn the_fallback_is_only_used_where_it_measures_exactly() {
+        assert!(fallback_is_exact(&[96]));
+        assert!(fallback_is_exact(&[96, 96, 96]));
+        for dpis in [&[][..], &[144], &[96, 120], &[0]] {
+            assert!(!fallback_is_exact(dpis), "{dpis:?}");
+        }
     }
 
     fn wide(s: &str) -> Vec<u16> {
@@ -630,12 +670,14 @@ mod tests {
     fn an_environment_block_is_built_as_windows_expects() {
         let vars = vec![(wide("=C:"), wide(r"C:\Users")), (wide("A"), wide("")), (wide("Bä"), wide("1=2"))];
         let expected: Vec<u16> = wide("=C:=C:\\Users\0A=\0Bä=1=2\0\0");
-        assert_eq!(environment_block(&vars), Some(expected));
-        assert_eq!(environment_block(&[]), Some(vec![0, 0]));
+        assert_eq!(environment_block(&vars), expected);
+        assert_eq!(environment_block(&[]), vec![0, 0]);
+        // What Windows cannot hold is left out; the rest stays.
         for bad in
             [(wide(""), wide("x")), (wide("A=B"), wide("x")), (wide("A\0"), wide("x")), (wide("A"), wide("x\0y"))]
         {
-            assert_eq!(environment_block(std::slice::from_ref(&bad)), None, "{bad:?}");
+            assert_eq!(environment_block(&[bad.clone(), (wide("B"), wide("2"))]), wide("B=2\0\0"), "{bad:?}");
+            assert_eq!(environment_block(std::slice::from_ref(&bad)), vec![0, 0], "{bad:?}");
         }
     }
 }

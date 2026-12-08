@@ -114,7 +114,10 @@ gilt als die des Monitors. Bleibt es bei 64×64, bricht die Verbindung vor dem S
   des Monitors vom System (ab 3.34 nur für Fenster unter 200 Pixeln, davor für jedes
   Vollbildfenster, das ohnehin so groß ist wie sein Monitor). Der Name stammt von den
   Wayland-Compositors, für die der Ausweg zuerst gebaut wurde; gelesen wird die Variable auf
-  jedem System.
+  jedem System. Fenestra setzt sie nur, wenn alle Monitore mit 100 % laufen
+  (`platform::fallback_is_exact`, effektive DPI je Monitor über `GetDpiForMonitor`): Der Client
+  rechnet die Größe des Monitors mal dessen Skalierung, unter Windows liefert SDL sie aber schon in
+  Pixeln, bei 150 % würde ein Monitor mit 2560×1440 also als 3840×2160 gelten.
 * Der Wächter lässt diese Messfenster in Ruhe (`platform::is_probe_title`): Er gibt ihnen weder
   Symbol noch Kennung und minimiert sie nicht mit der Sitzung (auch beim erneuten Messen, wenn
   während der Sitzung ein Monitor dazukommt).
