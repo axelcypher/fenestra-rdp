@@ -254,8 +254,9 @@ pub fn is_probe_title(title: &str) -> bool {
 /// full screen ([`PROBE_TITLE`]): the client then takes the size of the monitor from the system.
 /// Without it a session over such a monitor ends before it starts („virtual desktop width must be
 /// 200 <= 64“). The client reads the variable on every system (despite the name, which comes from
-/// the compositors the fallback was first written for); from 3.34 it applies the fallback only to
-/// a window smaller than 200 pixels, before that to every full-screen window. `0` switches it off.
+/// the compositors the fallback was first written for); from 3.34 it applies the fallback to every
+/// window smaller than 200 pixels, before that only to a window marked full screen (so not to a
+/// measuring window that never went full screen). `0` switches it off.
 pub const FREERDP_ENV: (&str, &str) = ("FREERDP_WLROOTS_HACK", "1");
 
 /// Whether the SDL client's fallback ([`FREERDP_ENV`]) measures exactly on monitors of these

@@ -111,10 +111,10 @@ gilt als die des Monitors. Bleibt es bei 64×64, bricht die Verbindung vor dem S
 * Fenestra startet FreeRDP mit `FREERDP_WLROOTS_HACK=1` (`platform::FREERDP_ENV`, eigener
   Umgebungsblock in `spawn_as_fenestra`), außer die Umgebung des Nutzers setzt die Variable schon
   (`0` schaltet sie ab). Damit nimmt der Client für ein so zu klein gemessenes Fenster die Größe
-  des Monitors vom System (ab 3.34 nur für Fenster unter 200 Pixeln, davor für jedes
-  Vollbildfenster, das ohnehin so groß ist wie sein Monitor). Der Name stammt von den
-  Wayland-Compositors, für die der Ausweg zuerst gebaut wurde; gelesen wird die Variable auf
-  jedem System. Fenestra setzt sie nur, wenn alle Monitore mit 100 % laufen
+  des Monitors vom System (ab 3.34 für jedes Fenster unter 200 Pixeln; davor nur für Fenster, die
+  als Vollbild gelten, also nicht für ein Messfenster, das gar nicht Vollbild wurde). Der Name
+  stammt von den Wayland-Compositors, für die der Ausweg zuerst gebaut wurde; gelesen wird die
+  Variable auf jedem System. Fenestra setzt sie nur, wenn alle Monitore mit 100 % laufen
   (`platform::fallback_is_exact`, effektive DPI je Monitor über `GetDpiForMonitor`): Der Client
   rechnet die Größe des Monitors mal dessen Skalierung, unter Windows liefert SDL sie aber schon in
   Pixeln, bei 150 % würde ein Monitor mit 2560×1440 also als 3840×2160 gelten.
