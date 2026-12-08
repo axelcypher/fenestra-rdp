@@ -16,7 +16,8 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ClientToScreen, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow,
 };
 use windows::Win32::Storage::EnhancedStorage::{
     PKEY_AppUserModel_ID, PKEY_AppUserModel_RelaunchCommand, PKEY_AppUserModel_RelaunchDisplayNameResource,
@@ -24,12 +25,15 @@ use windows::Win32::Storage::EnhancedStorage::{
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CreateProcessW, DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROCESS_INFORMATION, STARTF_TITLEISAPPID, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION, STARTF_TITLEISAPPID, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
     KEYEVENTF_SCANCODE, SendInput,
@@ -68,7 +72,9 @@ fn title_of(h: HWND, expected: usize) -> Vec<u16> {
     buf[..len].to_vec()
 }
 
-/// The visible top-level windows of the process `pid`.
+/// The visible top-level windows of the process `pid`, without the SDL client's measuring windows
+/// ([`super::is_probe_title`]): Fenestra neither adopts nor minimizes a window that is measuring a
+/// monitor.
 fn windows_of(pid: u32) -> Vec<HWND> {
     struct Search {
         pid: u32,
@@ -81,8 +87,12 @@ fn windows_of(pid: u32) -> Vec<HWND> {
         let mut owner = 0u32;
         // SAFETY: `h` is a window handle EnumWindows passes; `owner` is a valid out pointer.
         unsafe { GetWindowThreadProcessId(h, Some(&raw mut owner)) };
+        if owner != search.pid {
+            return BOOL(1);
+        }
         // SAFETY: as above.
-        if owner == search.pid && unsafe { IsWindowVisible(h) }.as_bool() {
+        let visible = unsafe { IsWindowVisible(h) }.as_bool();
+        if visible && !super::is_probe_title(&String::from_utf16_lossy(&title_of(h, 0))) {
             search.found.push(h);
         }
         BOOL(1)
@@ -400,17 +410,46 @@ fn wide_z(text: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
+/// The effective DPI of every monitor (the value SDL scales by), read as a per-monitor DPI aware
+/// thread (so the values are real whatever awareness the process has); a monitor whose DPI
+/// cannot be read counts as 0. For [`super::MonitorFallback::decide`].
+pub fn monitor_dpis() -> Vec<u32> {
+    unsafe extern "system" fn visit(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the address of the vector `monitor_dpis` keeps alive during
+        // `EnumDisplayMonitors`, which calls this function on the same thread.
+        let dpis = unsafe { &mut *(data.0 as *mut Vec<u32>) };
+        let (mut x, mut y) = (0u32, 0u32);
+        // SAFETY: `monitor` comes from EnumDisplayMonitors; `x` and `y` are valid out pointers.
+        let read = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &raw mut x, &raw mut y) };
+        dpis.push(if read.is_ok() { x } else { 0 });
+        BOOL(1)
+    }
+    // SAFETY: only this thread's DPI awareness changes; it is set back below.
+    let previous = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let mut dpis: Vec<u32> = Vec::new();
+    // SAFETY: `visit` only touches `dpis` through the pointer, which outlives the call.
+    let _ = unsafe { EnumDisplayMonitors(None, None, Some(visit), LPARAM(&raw mut dpis as isize)) };
+    if !previous.0.is_null() {
+        // SAFETY: `previous` is the awareness this thread had before.
+        unsafe { SetThreadDpiAwarenessContext(previous) };
+    }
+    dpis
+}
+
 /// Starts `program args` with its standard streams piped and without a console window
 /// (`CREATE_NO_WINDOW`), as `std::process::Command` would, and hands it [`super::APP_ID`] from its
 /// start (`STARTF_TITLEISAPPID`, `lpTitle`): every window FreeRDP opens joins Fenestra's taskbar
 /// button at once, before [`adopt_window`] gets to it, so no button of FreeRDP flashes up.
+///
+/// FreeRDP gets Fenestra's environment, and [`super::FREERDP_ENV`] when `fallback`
+/// ([`super::MonitorFallback::adds_variable`]) and the environment does not set it already.
 ///
 /// Only the three pipe ends are inherited (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`), never another
 /// inheritable handle that a different thread of Fenestra holds at that moment (a query of
 /// [`crate::freerdp::query`] keeping FreeRDP's pipe open would never see its end). The other way
 /// round, a query started in the same instant may inherit an end of these pipes; that only
 /// delays the end of FreeRDP's log by that query (at most ten seconds).
-pub fn spawn_as_fenestra(program: &Path, args: &[&str]) -> io::Result<Started> {
+pub fn spawn_as_fenestra(program: &Path, args: &[&str], fallback: bool) -> io::Result<Started> {
     let (stdin_child, stdin) = io::pipe()?;
     let (stdout, stdout_child) = io::pipe()?;
     let (stderr, stderr_child) = io::pipe()?;
@@ -449,6 +488,11 @@ pub fn spawn_as_fenestra(program: &Path, args: &[&str]) -> io::Result<Started> {
     let application = wide_z(program.as_os_str())?;
     let mut command = wide_z(super::command_line(&program.to_string_lossy(), args).as_ref())?;
     let mut app_id = wide_z(super::APP_ID.as_ref())?;
+    let vars: Vec<(Vec<u16>, Vec<u16>)> = super::child_environment(std::env::vars_os(), fallback)
+        .into_iter()
+        .map(|(name, value)| (name.encode_wide().collect(), value.encode_wide().collect()))
+        .collect();
+    let environment = super::environment_block(&vars);
     let mut info = STARTUPINFOEXW::default();
     info.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     info.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_TITLEISAPPID;
@@ -459,8 +503,10 @@ pub fn spawn_as_fenestra(program: &Path, args: &[&str]) -> io::Result<Started> {
     info.lpAttributeList = list;
     let mut started = PROCESS_INFORMATION::default();
     // SAFETY: every string is NUL-terminated and lives until the call returns, the command line
-    // is writable as CreateProcessW requires, `info` is a complete STARTUPINFOEXW (hence
-    // EXTENDED_STARTUPINFO_PRESENT) and `started` receives the handles.
+    // is writable as CreateProcessW requires, the environment is a complete UTF-16 block (hence
+    // CREATE_UNICODE_ENVIRONMENT) that lives until the call returns, `info` is a
+    // complete STARTUPINFOEXW (hence EXTENDED_STARTUPINFO_PRESENT) and `started` receives the
+    // handles.
     unsafe {
         CreateProcessW(
             PCWSTR(application.as_ptr()),
@@ -468,8 +514,8 @@ pub fn spawn_as_fenestra(program: &Path, args: &[&str]) -> io::Result<Started> {
             None,
             None,
             true,
-            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT,
-            None,
+            CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+            Some(environment.as_ptr().cast()),
             PCWSTR::null(),
             &raw const info.StartupInfo,
             &raw mut started,
@@ -676,7 +722,7 @@ mod tests {
 
     #[test]
     fn a_started_program_reads_its_input_to_the_end_and_its_output_comes_back() {
-        let Started { mut process, mut stdin, mut stdout, stderr: _ } = spawn_as_fenestra(&sort(), &[]).unwrap();
+        let Started { mut process, mut stdin, mut stdout, stderr: _ } = spawn_as_fenestra(&sort(), &[], false).unwrap();
         assert!(process.id() > 0);
         stdin.write_all(b"b\r\na\r\n").unwrap();
         drop(stdin);
@@ -688,7 +734,7 @@ mod tests {
 
     #[test]
     fn a_running_program_is_stopped_and_stopping_it_again_is_no_error() {
-        let Started { mut process, stdin, .. } = spawn_as_fenestra(&sort(), &[]).unwrap();
+        let Started { mut process, stdin, .. } = spawn_as_fenestra(&sort(), &[], false).unwrap();
         assert_eq!(process.try_wait().unwrap(), None, "sort waits for the end of its input");
         process.kill().unwrap();
         assert_eq!(wait_for_end(process.as_mut()), Some(1));
@@ -698,7 +744,32 @@ mod tests {
 
     #[test]
     fn a_missing_program_is_an_error() {
-        let error = spawn_as_fenestra(Path::new(r"C:\does\not\exist.exe"), &[]).unwrap_err();
+        let error = spawn_as_fenestra(Path::new(r"C:\does\not\exist.exe"), &[], false).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::NotFound, "{error}");
+    }
+
+    /// The started program sees Fenestra's environment, and the monitor fallback (monitor-64x64)
+    /// exactly when asked for, unless the user set it already. Only the passing on is tested
+    /// here; the decision is [`super::super::MonitorFallback::decide`].
+    #[test]
+    fn a_started_program_gets_the_environment_and_the_monitor_fallback() {
+        let root = std::env::var_os("SystemRoot");
+        let windows = root.clone().unwrap_or_else(|| r"C:\Windows".into());
+        let cmd = PathBuf::from(windows).join("System32").join("cmd.exe");
+        let args = ["/d", "/c", "echo", "%FREERDP_WLROOTS_HACK%", "&", "echo", "%SystemRoot%"];
+        let own = std::env::var("FREERDP_WLROOTS_HACK").ok();
+        // cmd prints `%NAME%` itself for a variable that is not set.
+        let root = root.map_or_else(|| "%SystemRoot%".to_owned(), |r| r.to_string_lossy().into_owned());
+        for (fallback, added) in [(true, "1"), (false, "%FREERDP_WLROOTS_HACK%")] {
+            let Started { mut process, stdin, mut stdout, stderr: _ } =
+                spawn_as_fenestra(&cmd, &args, fallback).unwrap();
+            drop(stdin);
+            let mut out = String::new();
+            stdout.read_to_string(&mut out).unwrap();
+            let expected = own.as_deref().unwrap_or(added);
+            let lines: Vec<&str> = out.lines().map(str::trim).collect();
+            assert_eq!(lines, [expected, root.as_str()], "{fallback} {out:?}");
+            assert_eq!(wait_for_end(process.as_mut()), Some(0));
+        }
     }
 }

@@ -103,6 +103,45 @@ Fenestra. Die Eigenschaften werden beim Schließen nicht entfernt (Microsoft emp
 freizugeben): FreeRDP schließt seine Fenster selbst, und vorher entfernt würde das Fenster aus
 Fenestras Gruppe fallen; übrig bleiben einige Bytes je Fenster.
 
+**Monitore messen:** Unter Windows misst der SDL-Client (ab 3.23) bei jedem Start jeden Monitor
+mit einem kleinen Fenster (`SdlWindow::query(<Monitor>)`, 64×64 Pixel), das auf dem Monitor
+Vollbild wird; dessen Größe gilt als die des Monitors. Für `/f`, `/multimon` (auch über `/span`),
+`/workarea` und `/app:` (RemoteApp, nimmt die Arbeitsfläche) geht diese Messung in die
+Monitorliste, die FreeRDP vor dem Verbinden prüft. Bleibt das Fenster dann bei 64×64, bricht die
+Verbindung vor dem Start ab („virtual desktop width must be 200 <= 64“). Zwei Vorkehrungen:
+
+* Fenestra startet FreeRDP dann mit `FREERDP_WLROOTS_HACK=1` (`platform::FREERDP_ENV`, eigener
+  Umgebungsblock in `spawn_as_fenestra`). Damit nimmt der Client die Größe des Monitors vom
+  System, ab 3.24: bis 3.33 für jedes Fenster, das SDL als Vollbild führt, auch die
+  Sitzungsfenster bei `/f` (unter Windows gilt ein Fenster schon nach dem Versuch als Vollbild,
+  ein hängengebliebenes Messfenster also auch); ab 3.34 für jedes Fenster, das schmaler oder
+  niedriger als 200 Pixel ist. Der Name stammt von den Wayland-Compositors, für die der Ausweg
+  zuerst gebaut wurde; gelesen wird die Variable auf jedem System. Die Entscheidung fällt bei
+  jedem Start (`platform::MonitorFallback::decide`):
+  * nur, wenn FreeRDP die Messung verwendet (`args::measures_monitors`: `/f`, `/multimon`,
+    `/span`, `/workarea`, `/app:`, oder eine Datei bzw. `/args-from:`, die alles enthalten kann;
+    `-f` schaltet bei FreeRDP wie `/f` ein). Im Fenstermodus nicht: Dort würde ab 3.34 ein
+    Sitzungsfenster unter 200 Pixeln mit der Größe des Monitors gerechnet und mit
+    `/dynamic-resolution` so an den Server gemeldet;
+  * nicht, wenn die Umgebung des Nutzers die Variable schon setzt (`0` schaltet sie ab);
+  * nur, wenn alle Monitore mit 100 % laufen (`platform::fallback_is_exact`, effektive DPI je
+    Monitor über `GetDpiForMonitor`, `platform::monitor_dpis`): Der Client rechnet die Größe des
+    Monitors mal dessen Skalierung, unter Windows liefert SDL sie aber schon in Pixeln. Bei 150 %
+    würde ein Monitor mit 2560×1440 als 3840×2160 gelten, bis 3.33 auch bei jeder gelungenen
+    Vollbild-Sitzung. Die DPI werden beim Start gelesen; stellt der Nutzer die Skalierung während
+    der Sitzung um, gilt die Entscheidung bis zum nächsten Start weiter.
+
+  Fenestras Protokoll der Verbindung beginnt mit einer Zeile dazu, etwa „Monitore messen:
+  FreeRDP 3.34.1, DPI der Monitore: 96, 96, Ausweichmessung an (FREERDP_WLROOTS_HACK=1).“ Bricht
+  eine Verbindung trotzdem mit 64×64 ab, zeigt sie, ob die Ausweichmessung aus war (Skalierung,
+  eigener Wert), FreeRDP sie nicht kennt (vor 3.24) oder die Ursache woanders liegt.
+* Der Wächter lässt diese Messfenster in Ruhe (`platform::is_probe_title`: genau
+  `SdlWindow::query(<Zahl>)`): Er gibt ihnen weder Symbol noch Kennung und minimiert sie nicht mit
+  der Sitzung (auch beim erneuten Messen, wenn während der Sitzung ein Monitor dazukommt).
+
+Warum das Messfenster auf einem Rechner nicht Vollbild wird, ist offen; es trat zuerst am
+08.12.2026 auf einem zweiten Rechner mit `/f /monitors:2` auf.
+
 ## Updates
 
 Nach dem Latinum-Konzept für Auto-Updates. Der Updater (`update::updater::Updater`) läuft in

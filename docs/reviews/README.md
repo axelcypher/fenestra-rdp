@@ -31,6 +31,8 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 | Auto-Update und Signieren (PR #3) | 1 | 8.7 | bestanden | [auto-update-attempt-1.md](auto-update-attempt-1.md) |
 | Vollbild-Knopf und Taskleiste (PR #4) | 1 | 8.4 | nicht bestanden | [vollbild-taskleiste-attempt-1.md](vollbild-taskleiste-attempt-1.md) |
 | Vollbild-Knopf und Taskleiste (PR #4) | 2 | 9.0 | bestanden | [vollbild-taskleiste-attempt-2.md](vollbild-taskleiste-attempt-2.md) |
+| Monitor mit 64×64 gemessen | 1 | 8.4 | nicht bestanden | [monitor-64x64-attempt-1.md](monitor-64x64-attempt-1.md) |
+| Monitor mit 64×64 gemessen | 2 | 8.7 | bestanden | [monitor-64x64-attempt-2.md](monitor-64x64-attempt-2.md) |
 
 ## Offene Punkte
 
@@ -106,3 +108,20 @@ Code-Review dieses Nachtrags (Schulnote 2) fand einen älteren Fehler und drei K
 behoben: Ein eigener Titel zählt nur genau als `/t:` oder `/title:` (FreeRDP unterscheidet
 Groß- und Kleinschreibung; bei `/T:` oder `-t:` übergibt Fenestra seinen Titel), der Lesepuffer
 hat eine Obergrenze, und die Tests aus Versuch 2 sind übernommen.
+
+Monitor mit 64×64 gemessen: bestanden mit 8.7 in Versuch 2 (Versuch 1: 8.4). Behoben für Versuch 2: M1-M1 (das
+Protokoll der Verbindung beginnt mit FreeRDP-Version, DPI je Monitor und der Entscheidung über
+die Ausweichmessung, `platform::MonitorFallback`; das CHANGELOG nennt die Bedingungen), M1-N1
+(Versionsgrenzen in `FREERDP_ENV` und `docs/architecture.md`: ab 3.24, bis 3.33 jedes
+Vollbildfenster auch der Sitzung, ab 3.34 Breite oder Höhe unter 200), M1-N2 (die Variable nur,
+wenn FreeRDP die Monitore misst, `args::measures_monitors`; dass die DPI nur beim Start gelesen
+werden, steht in der Doku), M1-N3 (neutraler Name im Test) und M1-N4 (`is_probe_title` verlangt
+genau `SdlWindow::query(<Zahl>)`, der Windows-Test prüft beide Fälle der Weitergabe, der
+Doc-Kommentar von `spawn_as_fenestra` nennt die Ausnahme). Die drei Review-Tests stecken in den
+regulären Tests (`platform`). Die drei niedrigen Befunde aus Versuch 2 sind danach mitgenommen
+worden: M2-N1 (`args::measures_monitors`: `-f`, `-span` und `-workarea` schalten wie bei FreeRDP
+ein, bei `multimon` zählt ein Wert vor dem Zeichen, `/app:` zählt mit), M2-N2 (Doku: FreeRDP misst
+bei jedem Start, die Optionen entscheiden nur, ob die Messung in die geprüfte Liste geht;
+`/app:` genannt) und M2-N3 (eine unlesbare DPI heißt im Protokoll „unbekannt“). Die Review-Tests
+aus Versuch 2 stecken in den regulären Tests (`args`, `platform`). Offen bleibt die eigentliche
+Ursache.

@@ -165,6 +165,31 @@ pub fn arguments(profile: &Profile) -> Vec<String> {
     args
 }
 
+/// Whether FreeRDP uses its measurement of the monitors for a session with `args` and checks the
+/// list it measured (see `platform::FREERDP_ENV`). The SDL client measures at every start (from
+/// 3.23), but uses the measurement only in full screen (`/f`), over several monitors
+/// (`/multimon`, `/span`, both full screen), for the work area (`/workarea`) and for a RemoteApp
+/// (`/app:`, which takes the work area). `f`, `span`, `workarea` and `app` are flags: FreeRDP
+/// switches them on whatever sign comes first, also `-`. `multimon` is on or off: its value
+/// decides (`off` in any case switches it off), without one its sign, and the last one counts.
+/// Names are read case-sensitively. A file of settings (an argument without `/`, `+` or `-`) or
+/// arguments from elsewhere (`/args-from:`) may switch any of them on, so they count too.
+pub fn measures_monitors(args: &[String]) -> bool {
+    let mut multimon = false;
+    for arg in args.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        let Some(rest) = arg.strip_prefix(['/', '+', '-']) else { return true };
+        let (name, value) = rest.split_once(':').map_or((rest, None), |(n, v)| (n, Some(v)));
+        match name {
+            "f" | "span" | "workarea" | "app" | "args-from" => return true,
+            "multimon" => {
+                multimon = value.map_or(!arg.starts_with('-'), |v| !v.eq_ignore_ascii_case("off"));
+            }
+            _ => {}
+        }
+    }
+    multimon
+}
+
 /// Whether `arg` names the computer or the account (`/v:`, `/u:`, `/d:`): the password follows
 /// these.
 fn is_identity(arg: &str) -> bool {
@@ -410,6 +435,48 @@ mod tests {
         );
         let remote = Profile { resources: Resources { audio: Audio::Remote, ..Resources::default() }, ..p };
         assert!(arguments(&remote).contains(&"/audio-mode:1".to_owned()));
+    }
+
+    /// FreeRDP uses its measurement of the monitors only in full screen, over several monitors,
+    /// for the work area and for a RemoteApp (monitor-64x64); a flag is on whatever its sign,
+    /// for `multimon` its value or sign counts, the last one (review monitor-64x64, attempt 2).
+    #[test]
+    fn the_monitors_are_measured_only_where_freerdp_needs_them() {
+        let measures = |args: &[&str]| measures_monitors(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>());
+        for args in [
+            &["/v:pc", "/f"][..],
+            &["+f"],
+            &["/multimon"],
+            &["/multimon:force"],
+            &["/multimon:on"],
+            &["/span"],
+            &["/workarea"],
+            &["/f", "-f", "/f"],
+            &["/v:pc", "-f"],
+            &["/f", "-f"],
+            &["-span"],
+            &["-workarea"],
+            &["-multimon:force"],
+            &["-multimon:on"],
+            &["/multimon:off", "/multimon"],
+            &["/v:pc", "/app:program:||notepad"],
+            &["/v:pc", r"/app:program:C:\Tools\x.exe,name:X"],
+            &["/v:pc", "C:\\x\\büro.rdp"],
+            &["/args-from:file.txt"],
+        ] {
+            assert!(measures(args), "{args:?}");
+        }
+        for args in [
+            &["/v:pc", "/w:1920", "/h:1080", "/dynamic-resolution"][..],
+            &[],
+            &["/multimon", "/multimon:off"],
+            &["/multimon", "/multimon:OFF"],
+            &["/multimon", "-multimon"],
+            &["/F", "/Multimon", "/fullscreen", "/floatbar", "/t:/f"],
+            &["", "  "],
+        ] {
+            assert!(!measures(args), "{args:?}");
+        }
     }
 
     #[test]

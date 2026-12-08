@@ -75,18 +75,24 @@ impl std::fmt::Debug for Started {
 }
 
 /// Starts `program args` for a session: without a console window, with its standard streams
-/// piped. On Windows the process carries Fenestra's identity in the taskbar from its start
+/// piped, and with `platform::FREERDP_ENV` in its environment when `fallback`
+/// (`platform::MonitorFallback::adds_variable`) and the environment does not set it already. On
+/// Windows the process carries Fenestra's identity in the taskbar from its start
 /// (`platform::spawn_as_fenestra`, only on Windows), so no window of FreeRDP ever gets a taskbar
 /// button of its own; `std::process::Command` cannot hand that over.
-pub fn start(program: &Path, args: &[&str]) -> io::Result<Started> {
+pub fn start(program: &Path, args: &[&str], fallback: bool) -> io::Result<Started> {
     #[cfg(windows)]
     {
-        crate::platform::spawn_as_fenestra(program, args)
+        crate::platform::spawn_as_fenestra(program, args, fallback)
     }
     #[cfg(not(windows))]
     {
-        let mut child =
-            command(program).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let mut cmd = command(program);
+        let (name, value) = crate::platform::FREERDP_ENV;
+        if fallback && std::env::var_os(name).is_none() {
+            cmd.env(name, value);
+        }
+        let mut child = cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let missing = || io::Error::other("a standard stream of the child is missing");
         let stdin = child.stdin.take().ok_or_else(missing)?;
         let stdout = child.stdout.take().ok_or_else(missing)?;
