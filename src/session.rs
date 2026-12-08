@@ -246,6 +246,10 @@ pub struct Launch {
     pub reach: Option<(String, u16)>,
     /// The title of the session window ([`crate::args::window_title`]), matched exactly.
     pub title: String,
+    /// Whether FreeRDP measures the monitors for these arguments ([`crate::args::measures_monitors`]).
+    pub measures_monitors: bool,
+    /// FreeRDP's version when known, for the log ([`platform::MonitorFallback::log_line`]).
+    pub version: Option<(u32, u32, u32)>,
 }
 
 impl std::fmt::Debug for Launch {
@@ -255,6 +259,8 @@ impl std::fmt::Debug for Launch {
             .field("program", &self.program)
             .field("reach", &self.reach)
             .field("title", &self.title)
+            .field("measures_monitors", &self.measures_monitors)
+            .field("version", &self.version)
             .finish_non_exhaustive()
     }
 }
@@ -270,7 +276,7 @@ impl Session {
         launch: Launch,
         notify: Notify,
     ) -> Result<Self, String> {
-        let Launch { program, payload, reach, title } = launch;
+        let Launch { program, payload, reach, title, measures_monitors, version } = launch;
         if !program.is_file() {
             return Err(format!("{} wurde nicht gefunden.", program.display()));
         }
@@ -293,6 +299,8 @@ impl Session {
             payload,
             reach,
             title,
+            measures_monitors,
+            version,
             toolbar_enabled: toolbar != ToolbarMode::Off,
         };
         std::thread::Builder::new()
@@ -346,11 +354,22 @@ pub fn reachable(host: &str, port: u16, timeout: Duration) -> Result<(), String>
     })
 }
 
-/// Starts FreeRDP and hands it the arguments; its output goes to the log of `control`.
-fn launch(program: &std::path::Path, payload: &Payload, control: &Control) -> Result<Box<dyn Process>, String> {
+/// Starts FreeRDP and hands it the arguments; its output goes to the log of `control`, after a
+/// line on the monitor `fallback` (with FreeRDP's `version`).
+fn launch(
+    program: &std::path::Path,
+    payload: &Payload,
+    fallback: &platform::MonitorFallback,
+    version: Option<(u32, u32, u32)>,
+    control: &Control,
+) -> Result<Box<dyn Process>, String> {
     let text = payload()?;
-    let Started { process, mut stdin, stdout, stderr } = crate::freerdp::start(program, &[ARGS_FROM_STDIN])
-        .map_err(|e| format!("{} lässt sich nicht starten: {e}", program.display()))?;
+    if let Some(line) = fallback.log_line(version) {
+        control.state().push_log(&line);
+    }
+    let Started { process, mut stdin, stdout, stderr } =
+        crate::freerdp::start(program, &[ARGS_FROM_STDIN], fallback.adds_variable())
+            .map_err(|e| format!("{} lässt sich nicht starten: {e}", program.display()))?;
     if let Err(e) = stdin.write_all(text.as_bytes()).and_then(|()| stdin.flush()) {
         control.state().push_log(&format!("Die Argumente ließen sich nicht übergeben: {e}"));
     }
@@ -390,6 +409,8 @@ struct Watcher {
     payload: Payload,
     reach: Option<(String, u16)>,
     title: String,
+    measures_monitors: bool,
+    version: Option<(u32, u32, u32)>,
     toolbar_enabled: bool,
 }
 
@@ -452,7 +473,12 @@ impl Watcher {
         if self.disconnect_asked() {
             return Err((true, None));
         }
-        launch(&self.program, &self.payload, &self.control).map_err(|e| (false, Some(e)))
+        let fallback = platform::MonitorFallback::decide(
+            self.measures_monitors,
+            std::env::var_os(platform::FREERDP_ENV.0).as_deref(),
+            platform::monitor_dpis,
+        );
+        launch(&self.program, &self.payload, &fallback, self.version, &self.control).map_err(|e| (false, Some(e)))
     }
 
     /// Whether the user asked to disconnect before FreeRDP runs (other requests are void then).
@@ -749,6 +775,8 @@ mod tests {
             payload: Box::new(|| Ok(Zeroizing::new(String::new()))),
             reach: None,
             title: "Test - Fenestra".to_owned(),
+            measures_monitors: false,
+            version: None,
             toolbar_enabled: false,
         };
         let mut t = Tick::default();
@@ -773,6 +801,8 @@ mod tests {
             payload: Box::new(|| Ok(Zeroizing::new(String::new()))),
             reach: None,
             title: "Test - Fenestra".to_owned(),
+            measures_monitors: false,
+            version: None,
             toolbar_enabled: false,
         };
         let windows = [session_window(1, false), session_window(2, false), session_window(3, false)];
@@ -808,7 +838,14 @@ mod tests {
     }
 
     fn launch(program: impl Into<PathBuf>, payload: Payload) -> Launch {
-        Launch { program: program.into(), payload, reach: None, title: "Test - Fenestra".to_owned() }
+        Launch {
+            program: program.into(),
+            payload,
+            reach: None,
+            title: "Test - Fenestra".to_owned(),
+            measures_monitors: false,
+            version: None,
+        }
     }
 
     fn wait_end(control: &Control) -> Ending {
@@ -848,6 +885,32 @@ mod tests {
         assert!(!log.iter().any(|l| l.contains("geheim")));
         assert_eq!(*ended.lock().unwrap(), 1);
         assert_eq!(session.toolbar_title(), "Fenestra Toolbar 1");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Before FreeRDP's own lines, the log says what Fenestra decided about the monitor fallback
+    /// (monitor-64x64), only for a session in which FreeRDP measures the monitors. Elsewhere than
+    /// on Windows no DPI are known, so the fallback stays off.
+    #[test]
+    fn the_log_starts_with_the_monitor_fallback_when_freerdp_measures() {
+        let dir = std::env::temp_dir().join(format!("fenestra-session-fallback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = fake_freerdp(&dir, 0);
+        for measures_monitors in [true, false] {
+            let payload: Payload = Box::new(|| Ok(Zeroizing::new("/v:pc\n/f\n".to_owned())));
+            let launch = Launch { measures_monitors, version: Some((3, 34, 1)), ..launch(&program, payload) };
+            let session = Session::start(1, "Test".into(), ToolbarMode::Off, launch, Arc::new(|_| {})).unwrap();
+            wait_end(session.control());
+            std::thread::sleep(Duration::from_millis(200));
+            let log: Vec<String> = session.control().state().log.iter().cloned().collect();
+            let line = "Monitore messen: FreeRDP 3.34.1, DPI der Monitore unbekannt, Ausweichmessung aus \
+                        (genau nur, wenn alle Monitore mit 100 % laufen).";
+            if measures_monitors {
+                assert_eq!(log.first().map(String::as_str), Some(line), "{log:?}");
+            } else {
+                assert!(!log.iter().any(|l| l.starts_with("Monitore messen")), "{log:?}");
+            }
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

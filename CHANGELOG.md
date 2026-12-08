@@ -25,10 +25,12 @@ Alle nennenswerten Änderungen an Fenestra. Format nach
 - Ein Doppelklick auf „Vollbild“ oder „Eingabe“ der Toolbar schaltete gleich wieder zurück; jetzt
   zählt nur der erste Klick.
 - Im Vollbild auf einem bestimmten Monitor brach die Verbindung vor dem Start ab („virtual desktop
-  width must be 200 <= 64“): FreeRDP hatte den Monitor mit 64×64 Pixeln gemessen. Fenestra
-  schaltet jetzt FreeRDPs Ausweichmessung ein, wenn alle Monitore mit 100 % laufen (nur dort
-  misst sie genau; `FREERDP_WLROOTS_HACK=1`, außer die Variable ist schon gesetzt), und lässt
-  FreeRDPs Messfenster in Ruhe.
+  width must be 200 <= 64“): FreeRDP hatte den Monitor mit 64×64 Pixeln gemessen. Die Ursache ist
+  offen; Fenestra umgeht den Fehler unter Bedingungen: Für Vollbild-Verbindungen schaltet es
+  FreeRDPs Ausweichmessung ein (`FREERDP_WLROOTS_HACK=1`), wenn alle Monitore mit 100 % laufen
+  (nur dort misst sie genau) und die Variable nicht schon gesetzt ist. Sie wirkt ab FreeRDP 3.24,
+  sicher erst ab 3.34. Das Protokoll der Verbindung nennt Version, DPI der Monitore und die
+  Entscheidung. Dazu lässt Fenestra FreeRDPs Messfenster in Ruhe.
 
 ### Hinzugefügt
 

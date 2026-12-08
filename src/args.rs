@@ -165,6 +165,28 @@ pub fn arguments(profile: &Profile) -> Vec<String> {
     args
 }
 
+/// Whether FreeRDP measures the monitors for a session with `args` (and checks the list it
+/// measured, see `platform::FREERDP_ENV`): in full screen (`/f`), over several monitors
+/// (`/multimon`, `/span`, both full screen) and for the work area (`/workarea`). As for FreeRDP,
+/// the last of each option counts, `-` or the value `off` switches it off; names are read
+/// case-sensitively. A file of settings (an argument without `/`, `+` or `-`) or arguments from
+/// elsewhere (`/args-from:`) may switch any of them on, so they count as measuring.
+pub fn measures_monitors(args: &[String]) -> bool {
+    const MEASURING: [&str; 4] = ["f", "multimon", "span", "workarea"];
+    let mut on = [false; MEASURING.len()];
+    for arg in args.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
+        let Some(rest) = arg.strip_prefix(['/', '+', '-']) else { return true };
+        let (name, value) = rest.split_once(':').map_or((rest, None), |(n, v)| (n, Some(v)));
+        if name == "args-from" {
+            return true;
+        }
+        if let Some(i) = MEASURING.iter().position(|&m| m == name) {
+            on[i] = !arg.starts_with('-') && !value.is_some_and(|v| v.eq_ignore_ascii_case("off"));
+        }
+    }
+    on.contains(&true)
+}
+
 /// Whether `arg` names the computer or the account (`/v:`, `/u:`, `/d:`): the password follows
 /// these.
 fn is_identity(arg: &str) -> bool {
@@ -410,6 +432,38 @@ mod tests {
         );
         let remote = Profile { resources: Resources { audio: Audio::Remote, ..Resources::default() }, ..p };
         assert!(arguments(&remote).contains(&"/audio-mode:1".to_owned()));
+    }
+
+    /// FreeRDP measures the monitors only in full screen, over several monitors or for the work
+    /// area (monitor-64x64); the last of each option counts.
+    #[test]
+    fn the_monitors_are_measured_only_where_freerdp_needs_them() {
+        let measures = |args: &[&str]| measures_monitors(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>());
+        for args in [
+            &["/v:pc", "/f"][..],
+            &["+f"],
+            &["/multimon"],
+            &["/multimon:force"],
+            &["/multimon:on"],
+            &["/span"],
+            &["/workarea"],
+            &["/f", "-f", "/f"],
+            &["/v:pc", "C:\\x\\büro.rdp"],
+            &["/args-from:file.txt"],
+        ] {
+            assert!(measures(args), "{args:?}");
+        }
+        for args in [
+            &["/v:pc", "/w:1920", "/h:1080", "/dynamic-resolution"][..],
+            &[],
+            &["/f", "-f"],
+            &["/multimon", "/multimon:off"],
+            &["/multimon", "-multimon"],
+            &["/F", "/Multimon", "/fullscreen", "/floatbar", "/t:/f"],
+            &["", "  "],
+        ] {
+            assert!(!measures(args), "{args:?}");
+        }
     }
 
     #[test]

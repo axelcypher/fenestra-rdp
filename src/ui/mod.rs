@@ -420,6 +420,9 @@ impl App {
             }
         };
         let arguments = args::arguments(&profile);
+        let measures_monitors = args::measures_monitors(&arguments);
+        let version =
+            self.program_check.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|r| r.clone().ok());
         let store = self.store.clone();
         let payload: Payload = Box::new(move || {
             let password = match &source {
@@ -443,7 +446,14 @@ impl App {
         }
         let minimize = self.config.minimize_on_connect && self.notice.is_none();
         let notify = self.notify(ctx, id, minimize);
-        let launch = Launch { program, payload, reach: args::reach(&profile), title: args::window_title(&profile) };
+        let launch = Launch {
+            program,
+            payload,
+            reach: args::reach(&profile),
+            title: args::window_title(&profile),
+            measures_monitors,
+            version,
+        };
         match Session::start(id, profile.name.clone(), profile.toolbar, launch, notify) {
             Ok(session) => self.sessions.push(session),
             Err(e) => self.notice = Some(Notice::error(e)),

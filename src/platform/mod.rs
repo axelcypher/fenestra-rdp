@@ -237,27 +237,102 @@ pub fn command_line(program: &str, args: &[&str]) -> String {
 }
 
 /// The start of the title of the windows the SDL client opens for a moment to measure a monitor
-/// (`SdlWindow::query(<display>)`, FreeRDP's `createDummy`): a small window that goes full screen
-/// on the monitor, whose size then counts as the monitor's. Fenestra leaves them alone
+/// (`SdlWindow::query(<display>)`, FreeRDP's `createDummy`, from 3.23): a small window that goes
+/// full screen on the monitor, whose size then counts as the monitor's. Fenestra leaves them alone
 /// ([`is_probe_title`]): a window minimized or changed while it is measured gives FreeRDP a
 /// wrong monitor size.
 pub const PROBE_TITLE: &str = "SdlWindow::query(";
 
-/// Whether a window titled `title` is one of the SDL client's measuring windows ([`PROBE_TITLE`]).
+/// Whether a window titled `title` is one of the SDL client's measuring windows: exactly
+/// [`PROBE_TITLE`], the number of the display and `)`, so a session window whose name merely
+/// starts like that is still a session.
 pub fn is_probe_title(title: &str) -> bool {
-    title.starts_with(PROBE_TITLE)
+    title
+        .strip_prefix(PROBE_TITLE)
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// What Fenestra adds to FreeRDP's environment when [`fallback_is_exact`] and the user's
-/// environment does not set it already: `FREERDP_WLROOTS_HACK=1` switches on the SDL client's
-/// fallback for a measuring window that stays at its first size of 64×64 pixels instead of going
-/// full screen ([`PROBE_TITLE`]): the client then takes the size of the monitor from the system.
-/// Without it a session over such a monitor ends before it starts („virtual desktop width must be
-/// 200 <= 64“). The client reads the variable on every system (despite the name, which comes from
-/// the compositors the fallback was first written for); from 3.34 it applies the fallback to every
-/// window smaller than 200 pixels, before that only to a window marked full screen (so not to a
-/// measuring window that never went full screen). `0` switches it off.
+/// What Fenestra adds to FreeRDP's environment ([`MonitorFallback::On`]): `FREERDP_WLROOTS_HACK=1`
+/// switches on the SDL client's fallback for a measuring window that stays at its first size of
+/// 64×64 pixels instead of going full screen ([`PROBE_TITLE`]): the client then takes the size of
+/// the monitor from the system. Without it a session over such a monitor ends before it starts
+/// („virtual desktop width must be 200 <= 64“). The client reads the variable on every system
+/// (despite the name, which comes from the compositors the fallback was first written for), from
+/// 3.24 on: up to 3.33 for every window SDL marks full screen, whatever its size, so also for the
+/// session's windows with `/f` or `/multimon` (under Windows SDL marks a window as soon as it
+/// tries to make it full screen, so a measuring window that did not get there is marked too);
+/// from 3.34 for every window less than 200 pixels wide or high. `0` switches it off, any other
+/// value on.
 pub const FREERDP_ENV: (&str, &str) = ("FREERDP_WLROOTS_HACK", "1");
+
+/// Fenestra's decision about [`FREERDP_ENV`] for one start of FreeRDP, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MonitorFallback {
+    /// FreeRDP does not measure the monitors for these arguments (`crate::args::measures_monitors`).
+    NotNeeded,
+    /// The user's environment sets the variable already, to this value; it stays.
+    User(String),
+    /// Not added: a monitor runs scaled or its DPI are unknown ([`fallback_is_exact`]); the
+    /// effective DPI of each monitor.
+    Inexact(Vec<u32>),
+    /// Added: every monitor runs at 100 %; the effective DPI of each monitor.
+    On(Vec<u32>),
+}
+
+impl MonitorFallback {
+    /// Decides for a start of FreeRDP that `measures` the monitors, with the user's own value of
+    /// the variable (`user`); `dpis` reads the effective DPI of each monitor ([`monitor_dpis`]) and
+    /// is only called when it matters. Read at every start (also a reconnect); a scale changed
+    /// during a session is not followed.
+    pub fn decide(measures: bool, user: Option<&std::ffi::OsStr>, dpis: impl FnOnce() -> Vec<u32>) -> Self {
+        if !measures {
+            return Self::NotNeeded;
+        }
+        if let Some(value) = user {
+            return Self::User(value.to_string_lossy().into_owned());
+        }
+        let dpis = dpis();
+        if fallback_is_exact(&dpis) { Self::On(dpis) } else { Self::Inexact(dpis) }
+    }
+
+    /// Whether Fenestra adds [`FREERDP_ENV`] to FreeRDP's environment.
+    pub fn adds_variable(&self) -> bool {
+        matches!(self, Self::On(_))
+    }
+
+    /// The line for the session's log, with FreeRDP's `version` when known; `None` when FreeRDP
+    /// does not measure the monitors. It tells apart afterwards why a session over a monitor
+    /// measured at 64×64 still ended: no fallback (scale), a FreeRDP without it, or another cause.
+    pub fn log_line(&self, version: Option<(u32, u32, u32)>) -> Option<String> {
+        let freerdp = match version {
+            Some((a, b, c)) => format!("FreeRDP {a}.{b}.{c}"),
+            None => "FreeRDP (Version unbekannt)".to_owned(),
+        };
+        let dpis = |dpis: &[u32]| {
+            if dpis.is_empty() {
+                "DPI der Monitore unbekannt".to_owned()
+            } else {
+                let list: Vec<String> = dpis.iter().map(u32::to_string).collect();
+                format!("Monitore mit {} DPI", list.join(", "))
+            }
+        };
+        let (name, value) = FREERDP_ENV;
+        let decision = match self {
+            Self::NotNeeded => return None,
+            Self::User(own) => format!("{name}={own} aus der Umgebung bleibt"),
+            Self::Inexact(d) => {
+                format!("{}, Ausweichmessung aus (genau nur, wenn alle Monitore mit 100 % laufen)", dpis(d))
+            }
+            Self::On(d) => {
+                let old = version.is_some_and(|v| (v.0, v.1) < (3, 24));
+                let note = if old { "; wirkt erst ab FreeRDP 3.24" } else { "" };
+                format!("{}, Ausweichmessung an ({name}={value}{note})", dpis(d))
+            }
+        };
+        Some(format!("Monitore messen: {freerdp}, {decision}."))
+    }
+}
 
 /// Whether the SDL client's fallback ([`FREERDP_ENV`]) measures exactly on monitors of these
 /// effective DPI: only when every monitor runs at 100 % (96 DPI). The fallback multiplies the
@@ -282,9 +357,10 @@ fn env_key(name: &std::ffi::OsStr) -> String {
         .collect()
 }
 
-/// The environment FreeRDP starts with: `parent`, and [`FREERDP_ENV`] when `fallback` and `parent`
-/// does not name that variable already (in any case: Windows ignores the case of names). Sorted
-/// by name without regard to case, as Windows keeps an environment block.
+/// The environment FreeRDP starts with: `parent`, and [`FREERDP_ENV`] when `fallback`
+/// ([`MonitorFallback::adds_variable`]) and `parent` does not name that variable already (in any
+/// case: Windows ignores the case of names). Sorted by name without regard to case, as Windows
+/// keeps an environment block.
 pub fn child_environment(
     parent: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
     fallback: bool,
@@ -362,6 +438,10 @@ mod fallback {
     pub fn restore(_hwnd: Hwnd) {}
     pub fn style_main_window(_hwnd: Hwnd, _dark: bool) {}
     pub fn open_url(_url: &str) {}
+    /// None known: the fallback stays off ([`super::fallback_is_exact`]).
+    pub fn monitor_dpis() -> Vec<u32> {
+        Vec::new()
+    }
     /// egui's own time.
     pub fn double_click_time() -> Option<f64> {
         None
@@ -622,7 +702,16 @@ mod tests {
         for title in ["SdlWindow::query(2)", "SdlWindow::query(4294967295)"] {
             assert!(is_probe_title(title), "{title}");
         }
-        for title in ["helen - Fenestra", "Connecting to 'SdlWindow::query(2)'", "sdlwindow::query(2)", ""] {
+        for title in [
+            "Büro - Fenestra",
+            "Connecting to 'SdlWindow::query(2)'",
+            "sdlwindow::query(2)",
+            "SdlWindow::query(Büro) - Fenestra",
+            "SdlWindow::query(2) - Fenestra",
+            "SdlWindow::query()",
+            "SdlWindow::query(2",
+            "",
+        ] {
             assert!(!is_probe_title(title), "{title}");
         }
     }
@@ -632,7 +721,7 @@ mod tests {
     }
 
     /// FreeRDP gets the fallback for a monitor measured at 64×64 (monitor-64x64) when it measures
-    /// exactly, unless the user set the variable himself, in any case; the result is sorted
+    /// exactly, unless the user set the variable already, in any case; the result is sorted
     /// without regard to case.
     #[test]
     fn freerdp_gets_the_monitor_fallback_unless_the_user_chose_otherwise() {
@@ -661,6 +750,109 @@ mod tests {
         for dpis in [&[][..], &[144], &[96, 120], &[0]] {
             assert!(!fallback_is_exact(dpis), "{dpis:?}");
         }
+    }
+
+    /// The decision about the fallback and its line in the log (monitor-64x64, M1-M1): the DPI
+    /// are only read when they matter.
+    #[test]
+    fn the_fallback_decision_is_logged_with_its_reason() {
+        let unread = || -> Vec<u32> { panic!("the DPI are not needed") };
+        assert_eq!(MonitorFallback::decide(false, None, unread), MonitorFallback::NotNeeded);
+        let own = OsString::from("0");
+        assert_eq!(MonitorFallback::decide(true, Some(&own), unread), MonitorFallback::User("0".into()));
+        assert_eq!(MonitorFallback::decide(true, None, || vec![96, 96]), MonitorFallback::On(vec![96, 96]));
+        assert_eq!(MonitorFallback::decide(true, None, || vec![96, 144]), MonitorFallback::Inexact(vec![96, 144]));
+        assert_eq!(MonitorFallback::decide(true, None, Vec::new), MonitorFallback::Inexact(vec![]));
+
+        let v = Some((3, 34, 1));
+        assert_eq!(MonitorFallback::NotNeeded.log_line(v), None);
+        let lines = [
+            (
+                MonitorFallback::On(vec![96, 96]),
+                v,
+                "Monitore messen: FreeRDP 3.34.1, Monitore mit 96, 96 DPI, Ausweichmessung an (FREERDP_WLROOTS_HACK=1).",
+            ),
+            (
+                MonitorFallback::On(vec![96]),
+                Some((3, 23, 0)),
+                "Monitore messen: FreeRDP 3.23.0, Monitore mit 96 DPI, Ausweichmessung an (FREERDP_WLROOTS_HACK=1; wirkt erst ab FreeRDP 3.24).",
+            ),
+            (
+                MonitorFallback::Inexact(vec![96, 144]),
+                None,
+                "Monitore messen: FreeRDP (Version unbekannt), Monitore mit 96, 144 DPI, Ausweichmessung aus (genau nur, wenn alle Monitore mit 100 % laufen).",
+            ),
+            (
+                MonitorFallback::Inexact(vec![]),
+                v,
+                "Monitore messen: FreeRDP 3.34.1, DPI der Monitore unbekannt, Ausweichmessung aus (genau nur, wenn alle Monitore mit 100 % laufen).",
+            ),
+            (
+                MonitorFallback::User("force".into()),
+                v,
+                "Monitore messen: FreeRDP 3.34.1, FREERDP_WLROOTS_HACK=force aus der Umgebung bleibt.",
+            ),
+        ];
+        for (decision, version, line) in lines {
+            assert_eq!(decision.log_line(version).as_deref(), Some(line), "{decision:?}");
+        }
+        assert!(MonitorFallback::On(vec![96]).adds_variable());
+        for decision in
+            [MonitorFallback::NotNeeded, MonitorFallback::User("1".into()), MonitorFallback::Inexact(vec![96, 120])]
+        {
+            assert!(!decision.adds_variable(), "{decision:?}");
+        }
+    }
+
+    /// Splits a block of `CREATE_UNICODE_ENVIRONMENT` back into names and values, as Windows reads
+    /// it: entries up to the first empty one; the name ends at the first `=` after its first
+    /// character (from the review monitor-64x64, attempt 1).
+    fn split_block(block: &[u16]) -> Vec<(String, String)> {
+        let mut vars = Vec::new();
+        for entry in block.split(|&u| u == 0) {
+            if entry.is_empty() {
+                break;
+            }
+            let text = String::from_utf16(entry).unwrap();
+            let first = text.chars().next().unwrap().len_utf8();
+            let at = text[first..].find('=').unwrap() + first;
+            vars.push((text[..at].to_owned(), text[at + 1..].to_owned()));
+        }
+        vars
+    }
+
+    /// The block holds every variable once, hidden `=C:` variables first, Fenestra's variable
+    /// exactly once (review monitor-64x64, attempt 1).
+    #[test]
+    fn the_block_splits_back_into_the_environment_freerdp_gets() {
+        let parent = env(&[
+            ("windir", r"C:\Windows"),
+            ("=C:", r"C:\Users\x"),
+            ("Path", r"C:\Windows;C:\Program Files\FreeRDP"),
+            ("=ExitCode", "00000000"),
+            ("ÄRGER", "a=b=c"),
+            ("APPDATA", r"C:\Users\x\AppData\Roaming"),
+            ("EMPTY", ""),
+        ]);
+        let child = child_environment(parent, true);
+        let vars: Vec<(Vec<u16>, Vec<u16>)> = child
+            .iter()
+            .map(|(n, v)| (n.to_string_lossy().encode_utf16().collect(), v.to_string_lossy().encode_utf16().collect()))
+            .collect();
+        let back = split_block(&environment_block(&vars));
+        let names: Vec<&str> = back.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["=C:", "=ExitCode", "APPDATA", "EMPTY", "FREERDP_WLROOTS_HACK", "Path", "windir", "ÄRGER"]);
+        assert_eq!(back.iter().filter(|(n, _)| n == "FREERDP_WLROOTS_HACK").count(), 1);
+        assert!(back.contains(&("ÄRGER".to_owned(), "a=b=c".to_owned())));
+        assert!(back.contains(&("EMPTY".to_owned(), String::new())));
+    }
+
+    /// An empty value of the user's is still the user's choice: FreeRDP reads it as "on", as
+    /// without Fenestra (review monitor-64x64, attempt 1).
+    #[test]
+    fn an_empty_own_value_is_still_the_users_choice() {
+        let parent = env(&[("FREERDP_WLROOTS_HACK", ""), ("Path", r"C:\Windows")]);
+        assert_eq!(child_environment(parent.clone(), true), parent);
     }
 
     fn wide(s: &str) -> Vec<u16> {
