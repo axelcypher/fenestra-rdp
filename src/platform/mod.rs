@@ -269,7 +269,8 @@ pub const FREERDP_ENV: (&str, &str) = ("FREERDP_WLROOTS_HACK", "1");
 /// Fenestra's decision about [`FREERDP_ENV`] for one start of FreeRDP, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MonitorFallback {
-    /// FreeRDP does not measure the monitors for these arguments (`crate::args::measures_monitors`).
+    /// FreeRDP does not use its measurement of the monitors for these arguments
+    /// (`crate::args::measures_monitors`).
     NotNeeded,
     /// The user's environment sets the variable already, to this value; it stays.
     User(String),
@@ -281,7 +282,8 @@ pub enum MonitorFallback {
 }
 
 impl MonitorFallback {
-    /// Decides for a start of FreeRDP that `measures` the monitors, with the user's own value of
+    /// Decides for a start of FreeRDP that uses its measurement of the monitors (`measures`), with
+    /// the user's own value of
     /// the variable (`user`); `dpis` reads the effective DPI of each monitor ([`monitor_dpis`]) and
     /// is only called when it matters. Read at every start (also a reconnect); a scale changed
     /// during a session is not followed.
@@ -302,19 +304,21 @@ impl MonitorFallback {
     }
 
     /// The line for the session's log, with FreeRDP's `version` when known; `None` when FreeRDP
-    /// does not measure the monitors. It tells apart afterwards why a session over a monitor
+    /// does not use its measurement of the monitors ([`Self::NotNeeded`]). It tells apart afterwards why a session over a monitor
     /// measured at 64×64 still ended: no fallback (scale), a FreeRDP without it, or another cause.
     pub fn log_line(&self, version: Option<(u32, u32, u32)>) -> Option<String> {
         let freerdp = match version {
             Some((a, b, c)) => format!("FreeRDP {a}.{b}.{c}"),
             None => "FreeRDP (Version unbekannt)".to_owned(),
         };
+        // A monitor whose DPI could not be read counts as 0 (`monitor_dpis`).
         let dpis = |dpis: &[u32]| {
             if dpis.is_empty() {
                 "DPI der Monitore unbekannt".to_owned()
             } else {
-                let list: Vec<String> = dpis.iter().map(u32::to_string).collect();
-                format!("Monitore mit {} DPI", list.join(", "))
+                let list: Vec<String> =
+                    dpis.iter().map(|&d| if d == 0 { "unbekannt".to_owned() } else { d.to_string() }).collect();
+                format!("DPI der Monitore: {}", list.join(", "))
             }
         };
         let (name, value) = FREERDP_ENV;
@@ -770,22 +774,27 @@ mod tests {
             (
                 MonitorFallback::On(vec![96, 96]),
                 v,
-                "Monitore messen: FreeRDP 3.34.1, Monitore mit 96, 96 DPI, Ausweichmessung an (FREERDP_WLROOTS_HACK=1).",
+                "Monitore messen: FreeRDP 3.34.1, DPI der Monitore: 96, 96, Ausweichmessung an (FREERDP_WLROOTS_HACK=1).",
             ),
             (
                 MonitorFallback::On(vec![96]),
                 Some((3, 23, 0)),
-                "Monitore messen: FreeRDP 3.23.0, Monitore mit 96 DPI, Ausweichmessung an (FREERDP_WLROOTS_HACK=1; wirkt erst ab FreeRDP 3.24).",
+                "Monitore messen: FreeRDP 3.23.0, DPI der Monitore: 96, Ausweichmessung an (FREERDP_WLROOTS_HACK=1; wirkt erst ab FreeRDP 3.24).",
             ),
             (
                 MonitorFallback::Inexact(vec![96, 144]),
                 None,
-                "Monitore messen: FreeRDP (Version unbekannt), Monitore mit 96, 144 DPI, Ausweichmessung aus (genau nur, wenn alle Monitore mit 100 % laufen).",
+                "Monitore messen: FreeRDP (Version unbekannt), DPI der Monitore: 96, 144, Ausweichmessung aus (genau nur, wenn alle Monitore mit 100 % laufen).",
             ),
             (
                 MonitorFallback::Inexact(vec![]),
                 v,
                 "Monitore messen: FreeRDP 3.34.1, DPI der Monitore unbekannt, Ausweichmessung aus (genau nur, wenn alle Monitore mit 100 % laufen).",
+            ),
+            (
+                MonitorFallback::Inexact(vec![0, 96]),
+                v,
+                "Monitore messen: FreeRDP 3.34.1, DPI der Monitore: unbekannt, 96, Ausweichmessung aus (genau nur, wenn alle Monitore mit 100 % laufen).",
             ),
             (
                 MonitorFallback::User("force".into()),
@@ -801,6 +810,22 @@ mod tests {
             [MonitorFallback::NotNeeded, MonitorFallback::User("1".into()), MonitorFallback::Inexact(vec![96, 120])]
         {
             assert!(!decision.adds_variable(), "{decision:?}");
+        }
+    }
+
+    /// The decision and the environment FreeRDP gets agree (review monitor-64x64, attempt 2).
+    #[test]
+    fn the_decision_and_the_environment_agree() {
+        let parent = env(&[("Path", r"C:\Windows")]);
+        let on = MonitorFallback::decide(true, None, || vec![96, 96]);
+        let child = child_environment(parent.clone(), on.adds_variable());
+        assert!(child.iter().any(|(n, v)| n == "FREERDP_WLROOTS_HACK" && v == "1"), "{child:?}");
+        for off in [
+            MonitorFallback::decide(false, None, || vec![96]),
+            MonitorFallback::decide(true, None, || vec![96, 120]),
+            MonitorFallback::decide(true, None, || vec![0, 96]),
+        ] {
+            assert_eq!(child_environment(parent.clone(), off.adds_variable()), parent, "{off:?}");
         }
     }
 

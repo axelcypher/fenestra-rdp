@@ -246,7 +246,8 @@ pub struct Launch {
     pub reach: Option<(String, u16)>,
     /// The title of the session window ([`crate::args::window_title`]), matched exactly.
     pub title: String,
-    /// Whether FreeRDP measures the monitors for these arguments ([`crate::args::measures_monitors`]).
+    /// Whether FreeRDP uses and checks its measurement of the monitors for these arguments
+    /// ([`crate::args::measures_monitors`]).
     pub measures_monitors: bool,
     /// FreeRDP's version when known, for the log ([`platform::MonitorFallback::log_line`]).
     pub version: Option<(u32, u32, u32)>,
