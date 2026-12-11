@@ -29,10 +29,10 @@ Kleine Doku- oder Tippfehler-Korrekturen brauchen keine Abnahme.
   `main` oder `dev` pushen.
 - Gemergt wird nach bestandenem Review und grüner CI (Automerge, CI-PRs zuerst). Den Release-PR
   öffnet und merged Claude nach der Regel in [docs/releasing.md](docs/releasing.md#wann-ein-release-fällig-ist).
-- Jeder Push auf `dev` baut einen Testbuild („X.Y.Z (build N)“, auf helen im Buildordner
-  `F:\Repositories\Builds`); dem Auftraggeber Bescheid geben.
-- CI läuft auf den eigenen Runnern auf helen, solange die Repo-Variable `CI_RUNNER` `helen` ist,
-  sonst auf GitHub.
+- Jeder Push auf `dev` baut einen Testbuild („X.Y.Z (build N)“, 14 Tage als Actions-Artefakt);
+  dem Auftraggeber Bescheid geben und den Artefakt-Link nennen.
+- CI und Testbuilds laufen nur auf GitHub-Runnern (Repo öffentlich, seit 03.12.2026), nicht auf
+  helen.
 
 ## Vorgaben des Auftraggebers
 
@@ -57,3 +57,28 @@ Kleine Doku- oder Tippfehler-Korrekturen brauchen keine Abnahme.
   - `cargo fmt --all -- --check`
   - `cargo clippy --all-targets -- -D warnings`, zusätzlich mit `--target x86_64-pc-windows-gnu`
   - `cargo test`
+
+## CI: lokal prüfen, einmal pushen, nur grün mergen (verbindlich seit 11.12.2026)
+
+Agenten pushen mit dem Konto des Auftraggebers; jeder rote **oder abgebrochene** CI-Lauf geht
+als Mail an ihn. Branch-Schutz mit Pflicht-Checks gibt es nicht, die Regel hängt an jedem
+Agenten.
+
+- **Vor jedem Push lokal prüfen**, mit den Prüfungen oben. Was im Container nicht läuft (etwa
+  Windows-Teile), vor dem Push nennen und im CI-Lauf abwarten.
+- **Commits sammeln und einmal pushen.** Ein weiterer Push kann den laufenden Lauf abbrechen
+  (`cancel-in-progress`), auch das gibt eine Mail.
+- **Nie Commit und Merge direkt nacheinander.** Gemergt wird erst, wenn alle Checks des letzten
+  Commits grün sind.
+- Werkzeugversionen in der CI pinnen (Actions, Toolchains, SDKs).
+
+## helen (PC des Auftraggebers)
+
+- Repositories liegen auf helen **nur unter `F:\Repositories\GitHub\<repo>`**. Direkt unter
+  `F:\Repositories` sind Repositories verboten, auch temporäre Klone, Test-Klone und Worktrees.
+  Vor jedem `git clone`, `gh repo clone` oder `git worktree add` den Zielpfad ausschreiben, auch
+  in Anweisungen an andere Sitzungen; Pfade nie raten.
+- helen hat kein Wake-on-LAN. Eingeschaltet wird sie über Home Assistant (Homelab-Doku im
+  Obsidian-Vault), danach meldet sich der Auftraggeber selbst an.
+- Bei Fragen zum Homelab zuerst die Doku im Vault (`homelab-docs/`) lesen, Logs zuerst über den
+  zentralen Logserver, erst danach auf den Systemen selbst nachsehen.

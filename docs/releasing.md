@@ -77,8 +77,8 @@ Claude entscheidet nach dieser Regel, ohne den Auftraggeber zu fragen (wie bei T
 **Voraussetzungen** (alle):
 
 * CI auf `dev` ist grün, und jede Änderung seit dem letzten Release hat ihr Review mit Note.
-* Ein Testbuild des aktuellen Stands von `dev` liegt im Buildordner, und der Auftraggeber hat
-  keinen offenen Einwand.
+* Ein Testbuild des aktuellen Stands von `dev` liegt vor (Actions-Artefakt), und der
+  Auftraggeber hat keinen offenen Einwand.
 * Kein halbfertiges Feature auf `dev`.
 
 **Anlass** (mindestens einer):
