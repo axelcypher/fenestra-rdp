@@ -400,14 +400,10 @@ pub fn paint_with_width(painter: &Painter, rect: Rect, icon: Icon, color: Color3
 // Fenestra's app symbol (F1 of the Latinum icons): a window with a title bar, a window in it.
 // ---------------------------------------------------------------------------------------------
 
-/// The tile: 72 × 72 units with corners of 14, `#0C0C0C`, an edge of white at 16 %.
-const TILE: f32 = 72.0;
-const TILE_RADIUS: f32 = 14.0;
-const TILE_EDGE: f32 = 1.6;
-const TILE_FILL: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0c);
-/// The edge's share of white.
-const TILE_EDGE_WHITE: f32 = 0.16;
-/// The symbol's lines on the tile (the 108 grid of Android's adaptive icons, moved by 18).
+/// The symbol's grid: the 72 × 72 tile of the design system (its dark fill is not drawn; the
+/// app icon is the white lines on a transparent background, like Tessera's).
+const GRID: f32 = 72.0;
+/// The symbol's lines on the grid (the 108 grid of Android's adaptive icons, moved by 18).
 const SYMBOL: &str = "M18 16.56H54A4.32 4.32 0 0 1 58.32 20.88V49.68A4.32 4.32 0 0 1 54 54H18\
     A4.32 4.32 0 0 1 13.68 49.68V20.88A4.32 4.32 0 0 1 18 16.56Z\
     M13.68 24.48L58.32 24.48\
@@ -422,66 +418,138 @@ fn symbol() -> &'static [Outline] {
     SYMBOL_LINES.get_or_init(|| parse(SYMBOL).unwrap_or_default())
 }
 
-/// Draws Fenestra's symbol without its tile, `color` lines fitted into `rect` (the title bar
+/// Draws Fenestra's symbol, `color` lines fitted into `rect` (the title bar
 /// shows it like the line icons of the buttons).
 pub fn paint_app_symbol(painter: &Painter, rect: Rect, color: Color32) {
     // As the Latinum icons draw it alone: `rect` is the view box 26–82 of the 108 grid (8–64 of
-    // the tile), the lines keep their room around them.
+    // the grid), the lines keep their room around them.
     let scale = rect.width().min(rect.height()) / 56.0;
-    let tile = Rect::from_min_size(rect.center() - Vec2::splat(36.0) * scale, Vec2::splat(TILE * scale));
-    stroke_outlines(painter, tile, TILE, symbol(), SYMBOL_STROKE, color);
+    let grid = Rect::from_min_size(rect.center() - Vec2::splat(GRID / 2.0) * scale, Vec2::splat(GRID * scale));
+    stroke_outlines(painter, grid, GRID, symbol(), SYMBOL_STROKE, color);
     let (centre, r) = SYMBOL_DOT;
-    painter.circle_filled(tile.min + centre.to_vec2() * scale, (r * scale).max(0.8), color);
+    painter.circle_filled(grid.min + centre.to_vec2() * scale, (r * scale).max(0.8), color);
 }
 
-/// The distance from `p` to the segment `a`–`b`.
-fn segment_distance(p: Pos2, a: Pos2, b: Pos2) -> f32 {
-    let ab = b - a;
-    let len = ab.length_sq();
-    let t = if len > 0.0 { ((p - a).dot(ab) / len).clamp(0.0, 1.0) } else { 0.0 };
-    p.distance(a + ab * t)
-}
+/// How much of the app icon the symbol fills: its width, strokes included, leaves a margin of a
+/// sixteenth of the size on either side, like every Latinum app icon.
+const ICON_FILL: f32 = 0.875;
+/// Samples per pixel along each axis (anti-aliasing of the app icon).
+const ICON_SAMPLES: u32 = 5;
 
-/// The signed distance from `p` to a rounded square of side `side` at the origin (negative
+/// The signed distance from `p` to the rounded rectangle `r` with corners of `radius` (negative
 /// inside).
-fn rounded_square_distance(p: Pos2, side: f32, radius: f32) -> f32 {
-    let half = side / 2.0;
-    let q = Vec2::new((p.x - half).abs() - (half - radius), (p.y - half).abs() - (half - radius));
-    let outside = Vec2::new(q.x.max(0.0), q.y.max(0.0)).length();
-    outside + q.x.max(q.y).min(0.0) - radius
+fn rounded_rect_distance(p: Pos2, r: Rect, radius: f32) -> f32 {
+    let q = (p - r.center()).abs() - r.size() / 2.0 + Vec2::splat(radius);
+    q.max(Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - radius
 }
 
-/// Fenestra's tile as RGBA pixels, `size` × `size` (window and taskbar icon).
+/// The app symbol laid out on a canvas of whole pixels.
+#[derive(Debug, Clone, PartialEq)]
+struct IconLayout {
+    /// The centre lines of the outer window and of the inner one.
+    outer: Rect,
+    inner: Rect,
+    /// The centre line of the title bar (from `outer`'s left to its right line).
+    bar: f32,
+    /// The line width in whole pixels and the corner radii of the centre lines.
+    stroke: f32,
+    outer_radius: f32,
+    inner_radius: f32,
+    /// The dot in the title bar: its box and corner radius (a circle from 3 px, a slightly rounded
+    /// square below, so that it is white rather than grey).
+    dot: (Rect, f32),
+}
+
+/// Lays the symbol out for an icon of `size` pixels. The lines are whole pixels wide and their
+/// edges lie on pixel edges, so that small icons stay sharp; the dot keeps a free pixel to the
+/// lines around it. `None` when the symbol's path data could not be read.
+fn icon_layout(size: u32) -> Option<IconLayout> {
+    let lines = symbol();
+    let [outer, bar, inner] = [lines.first()?, lines.get(1)?, lines.get(2)?].map(|o| Rect::from_points(&o.points));
+    let n = size as f32;
+    let s = n * ICON_FILL / (outer.width() + SYMBOL_STROKE);
+    let w = (SYMBOL_STROKE * s).round().max(1.0);
+    // The first pixel of the line centred at `u`.
+    let edge = |u: f32| (u * s - w / 2.0).round();
+    let (left, right, top, bottom) = (edge(outer.min.x), edge(outer.max.x), edge(outer.min.y), edge(outer.max.y));
+    // Equal margins: the symbol's width gets the parity of the canvas.
+    let right = if (right + w - left - n) % 2.0 == 0.0 { right } else { right - 1.0 };
+    // The dot between the top line and the title bar, centred on whole pixels with a free pixel
+    // above and below it: where the bar would have to move too far for that, the dot shrinks.
+    let (dot_centre, dot_r) = SYMBOL_DOT;
+    let mut dot = (2.0 * dot_r * s).round().max(1.0);
+    let mut gap = edge(bar.min.y) - top - w;
+    while dot > 1.0 && gap < dot + 2.0 {
+        dot -= 1.0;
+    }
+    gap = gap.max(dot + 2.0);
+    if (gap - dot) % 2.0 != 0.0 {
+        gap += 1.0;
+    }
+    let bar = top + w + gap;
+    // The inner window below the bar and inside the outer one, each with a free pixel at least.
+    let inner_top = edge(inner.min.y).max(bar + w + 1.0);
+    let inner_bottom = edge(inner.max.y).max(inner_top + w + 1.0);
+    let bottom = bottom.max(inner_bottom + w + 1.0);
+    // Equal margins: the symbol's height gets the parity of the canvas.
+    let bottom = if (bottom + w - top - n) % 2.0 == 0.0 { bottom } else { bottom + 1.0 };
+    let (inner_left, inner_right) = (edge(inner.min.x).max(left + w + 1.0), edge(inner.max.x).min(right - w - 1.0));
+    let dot_left = (dot_centre.x * s - dot / 2.0).round().max(left + w + 1.0);
+    // Centre the whole symbol on the canvas by whole pixels.
+    let offset =
+        Vec2::new(((n - (right + w - left)) / 2.0).floor() - left, ((n - (bottom + w - top)) / 2.0).floor() - top);
+    let half = w / 2.0;
+    let centre_line = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        Rect::from_min_max(pos2(x0 + half, y0 + half), pos2(x1 + half, y1 + half)).translate(offset)
+    };
+    let outer = centre_line(left, top, right, bottom);
+    let inner = centre_line(inner_left, inner_top, inner_right, inner_bottom);
+    let dot_box = Rect::from_min_size(pos2(dot_left, top + w + (gap - dot) / 2.0), Vec2::splat(dot)).translate(offset);
+    let radius = |r: f32, rect: Rect| (r * s).min(rect.width().min(rect.height()) / 2.0);
+    Some(IconLayout {
+        outer_radius: radius(4.32, outer),
+        inner_radius: radius(2.16, inner),
+        outer,
+        inner,
+        bar: bar + half + offset.y,
+        stroke: w,
+        dot: (dot_box, if dot >= 3.0 { dot / 2.0 } else { dot / 4.0 }),
+    })
+}
+
+/// Whether `p` lies on the symbol's lines or its dot.
+fn on_icon_ink(l: &IconLayout, p: Pos2) -> bool {
+    let half = l.stroke / 2.0;
+    let (dot, dot_radius) = l.dot;
+    rounded_rect_distance(p, l.outer, l.outer_radius).abs() <= half
+        || rounded_rect_distance(p, l.inner, l.inner_radius).abs() <= half
+        || ((p.y - l.bar).abs() <= half && (l.outer.min.x..=l.outer.max.x).contains(&p.x))
+        || rounded_rect_distance(p, dot, dot_radius) <= 0.0
+}
+
+/// Fenestra's app icon as RGBA pixels (straight alpha), `size` × `size`: the white symbol on a
+/// transparent background, centred and filling the square (window, taskbar and the windows of
+/// FreeRDP).
 pub fn app_icon_rgba(size: u32) -> Vec<u8> {
     let n = size.max(1);
-    let scale = TILE / n as f32;
-    let segments: Vec<(Pos2, Pos2)> = symbol()
-        .iter()
-        .flat_map(|o| {
-            let pts = &o.points;
-            let closing = o.closed.then(|| (pts[pts.len() - 1], pts[0]));
-            pts.windows(2).map(|w| (w[0], w[1])).chain(closing)
-        })
-        .collect();
-    // Thin lines at small sizes stay at least one pixel wide.
-    let half_stroke = (SYMBOL_STROKE / 2.0).max(scale * 0.6);
-    let (dot, dot_r) = SYMBOL_DOT;
-    let mut rgba = Vec::with_capacity((n * n * 4) as usize);
+    let mut rgba = vec![0_u8; (n * n * 4) as usize];
+    let Some(layout) = icon_layout(n) else {
+        return rgba;
+    };
+    let step = 1.0 / ICON_SAMPLES as f32;
     for y in 0..n {
         for x in 0..n {
-            // The pixel centre in tile units; one pixel is `scale` units.
-            let p = pos2((x as f32 + 0.5) * scale, (y as f32 + 0.5) * scale);
-            let cover = |d: f32| (0.5 - d / scale).clamp(0.0, 1.0);
-            let tile = cover(rounded_square_distance(p, TILE, TILE_RADIUS));
-            let edge = cover(rounded_square_distance(p, TILE, TILE_RADIUS).abs() - TILE_EDGE / 2.0) * tile;
-            let line = segments.iter().map(|&(a, b)| segment_distance(p, a, b)).fold(f32::INFINITY, f32::min);
-            let white = cover(line - half_stroke).max(cover(p.distance(dot) - dot_r)).min(tile);
-            // White over the edge (white at 16 %) over the tile's fill.
-            let base = f32::from(TILE_FILL.r()) / 255.0;
-            let edged = base + (1.0 - base) * TILE_EDGE_WHITE * edge;
-            let value = edged + (1.0 - edged) * white;
-            let v = (value * 255.0).round().clamp(0.0, 255.0) as u8;
-            rgba.extend_from_slice(&[v, v, v, (tile * 255.0).round().clamp(0.0, 255.0) as u8]);
+            let covered = (0..ICON_SAMPLES * ICON_SAMPLES)
+                .filter(|i| {
+                    let (sx, sy) = ((i % ICON_SAMPLES) as f32, (i / ICON_SAMPLES) as f32);
+                    on_icon_ink(&layout, pos2(x as f32 + (sx + 0.5) * step, y as f32 + (sy + 0.5) * step))
+                })
+                .count();
+            if covered > 0 {
+                let alpha = (covered as f32 / (ICON_SAMPLES * ICON_SAMPLES) as f32 * 255.0).round() as u8;
+                let i = ((y * n + x) * 4) as usize;
+                rgba[i..i + 4].copy_from_slice(&[255, 255, 255, alpha]);
+            }
         }
     }
     rgba
@@ -524,20 +592,59 @@ mod tests {
         }
     }
 
-    /// The window icon shows the white symbol on the tile at every size Windows asks for.
+    /// The window icon shows the white symbol at every size Windows asks for, on a transparent
+    /// background (no tile): every pixel is clear or white, the edges are clear and the lines
+    /// fill the icon.
     #[test]
-    fn the_app_icon_shows_the_symbol_at_every_size() {
-        for n in [16_u32, 24, 32, 48, 64, 256] {
+    fn the_app_icon_is_the_white_symbol_on_transparent_at_every_size() {
+        for n in [16_u32, 20, 24, 32, 40, 48, 64, 256] {
             let rgba = app_icon_rgba(n);
             assert_eq!(rgba.len(), (n * n * 4) as usize);
             let px = |x: u32, y: u32| {
                 let i = ((y * n + x) * 4) as usize;
                 [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
             };
-            assert_eq!(px(0, 0)[3], 0, "{n}: corner");
-            assert_eq!(px(n / 2, n - 2)[3], 255, "{n}: tile");
-            let brightest = (0..n).flat_map(|y| (0..n).map(move |x| (x, y))).map(|(x, y)| px(x, y)[0]).max();
-            assert!(brightest.is_some_and(|b| b > 200), "{n}: the white symbol is visible");
+            assert!(rgba.chunks_exact(4).all(|p| p == [0, 0, 0, 0] || p[..3] == [255, 255, 255]), "{n}: white only");
+            for (x, y) in [(0, 0), (n - 1, 0), (0, n - 1), (n - 1, n - 1), (n / 2, 0), (n / 2, n - 1)] {
+                assert_eq!(px(x, y)[3], 0, "{n}: ({x}, {y}) is clear");
+            }
+            // Where the tile was dark: between the frame and the inner window, lower left.
+            let l = icon_layout(n).unwrap();
+            let (x, y) = ((l.outer.min.x + l.inner.min.x) / 2.0, (l.inner.max.y + l.outer.max.y) / 2.0);
+            assert_eq!(px(x as u32, y as u32)[3], 0, "{n}: no tile inside the frame");
+            let inside = l.inner.center();
+            assert_eq!(px(inside.x as u32, inside.y as u32)[3], 0, "{n}: the inner window is open");
+            // The lines keep a margin of a sixteenth of the size (at least 1 px, give or take a
+            // pixel of hinting) to the left and right edges, like every Latinum app icon, and
+            // are solid somewhere.
+            let margin = (n as f32 / 16.0).round().max(1.0) as u32;
+            let opaque_columns: Vec<u32> = (0..n).filter(|&x| (0..n).any(|y| px(x, y)[3] > 200)).collect();
+            let (first, last) = (opaque_columns.first().copied(), opaque_columns.last().copied());
+            assert!(first.is_some_and(|x| x >= 1 && x.abs_diff(margin) <= 1), "{n}: {opaque_columns:?}");
+            assert!(last.is_some_and(|x| x < n - 1 && (n - 1 - x).abs_diff(margin) <= 1), "{n}: {opaque_columns:?}");
+        }
+    }
+
+    /// Small icons stay sharp: whole-pixel lines on pixel edges, the dot with a free pixel to the
+    /// lines above and below it, everything on the canvas with equal margins.
+    #[test]
+    fn the_app_icon_is_hinted_to_whole_pixels() {
+        for n in [16_u32, 20, 24, 32, 40, 48, 64, 256] {
+            let l = icon_layout(n).unwrap();
+            let half = l.stroke / 2.0;
+            assert!(l.stroke >= 1.0 && l.stroke.fract() == 0.0, "{n}: {l:?}");
+            for v in [l.outer.min.x, l.outer.max.x, l.outer.min.y, l.outer.max.y, l.bar, l.inner.min.x, l.inner.max.y] {
+                assert_eq!((v - half).fract(), 0.0, "{n}: {v} in {l:?}");
+            }
+            let (dot, _) = l.dot;
+            assert!(dot.min.y - (l.outer.min.y + half) >= 1.0, "{n}: {l:?}");
+            assert_eq!(dot.min.y - (l.outer.min.y + half), l.bar - half - dot.max.y, "{n}: the dot is centred");
+            assert!(dot.min.x - (l.outer.min.x + half) >= 1.0, "{n}: {l:?}");
+            assert!(l.inner.min.y - half - (l.bar + half) >= 1.0, "{n}: {l:?}");
+            let (lo, hi) = (l.outer.min - Vec2::splat(half), l.outer.max + Vec2::splat(half));
+            assert!(lo.x >= 1.0 && lo.y >= 1.0, "{n}: {l:?}");
+            assert_eq!(lo.x, n as f32 - hi.x, "{n}: equal margins left and right");
+            assert_eq!(lo.y, n as f32 - hi.y, "{n}: equal margins top and bottom");
         }
     }
 
@@ -550,7 +657,8 @@ mod tests {
             eframe::egui::CentralPanel::default().show(ctx, |ui| paint_app_symbol(ui.painter(), rect, Color32::WHITE));
         });
         let shapes: Vec<_> = output.shapes.iter().map(|c| &c.shape).collect();
-        assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect(r) if r.fill == TILE_FILL)));
+        let tile = Color32::from_rgb(0x0c, 0x0c, 0x0c);
+        assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect(r) if r.fill == tile)));
         // Leave out the panel's background.
         let drawn = shapes
             .iter()
@@ -610,17 +718,16 @@ mod tests {
     }
 
     #[test]
-    fn the_app_icon_is_a_dark_tile_with_white_lines_and_clear_corners() {
+    fn the_app_icon_draws_the_title_bar_and_the_frame_in_white() {
         let n = 64;
         let rgba = app_icon_rgba(n);
-        assert_eq!(rgba.len(), (n * n * 4) as usize);
-        let at = |x: u32, y: u32| &rgba[((y * n + x) * 4) as usize..((y * n + x) * 4 + 4) as usize];
-        assert_eq!(at(0, 0)[3], 0, "corners are transparent");
-        assert_eq!(at(n - 1, n - 1)[3], 0);
-        assert_eq!(at(n / 2, n - 6), &[12, 12, 12, 255], "the tile is #0C0C0C");
-        // The title bar line of the symbol (y 24.48 of 72) is white.
-        let y = (24.48 / 72.0 * n as f32) as u32;
-        assert!(at(n / 2, y)[0] > 200, "{:?}", at(n / 2, y));
+        let alpha = |x: u32, y: u32| rgba[((y * n + x) * 4 + 3) as usize];
+        // Along the middle column, from the top: clear, the frame's top line, clear, the title
+        // bar, clear, the inner window's top line, …, the frame's bottom line, clear.
+        let runs = (0..n).map(|y| alpha(n / 2, y) > 128).collect::<Vec<_>>();
+        let lines = runs.windows(2).filter(|w| !w[0] && w[1]).count();
+        assert_eq!(lines, 5, "{runs:?}");
+        assert!(!runs[0] && !runs[n as usize - 1]);
         assert!(!symbol().is_empty());
     }
 }
