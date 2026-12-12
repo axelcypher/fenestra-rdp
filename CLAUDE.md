@@ -36,8 +36,9 @@ Kleine Doku- oder Tippfehler-Korrekturen brauchen keine Abnahme.
 
 ## Vorgaben des Auftraggebers
 
-- **Design wie Tessera** (maßgeblich für Latinum): dunkle und helle Flächen, Schriften und Größen
-  aus Tesseras Einstellungen. Ändert sich das Design dort, wird es hier nachgezogen.
+- **Design nach dem gemeinsamen Designsystem *Latinum Glas*** (seit 12.12.2026, gilt für alle
+  Latinum-Apps): Farben, Größen und Schriften der Windows-Tokens des Designsystems, nur dunkel.
+  Ändert sich das Designsystem, wird es hier nachgezogen.
 - **Passwörter** nur in der Windows-Anmeldeinformationsverwaltung, nie in der Konfiguration, nie
   in einer Befehlszeile, nie im Log.
 - Interne Adressen, Hostnamen und Zugangsdaten gehören **nicht** ins Repository; Beispiele nutzen

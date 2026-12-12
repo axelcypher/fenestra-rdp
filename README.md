@@ -102,6 +102,7 @@ cmdkey /generic:latinum/github/releases /user:latinum /pass
 
 ```toml
 minimize-on-connect = true
+transparent-background = true   # Glas: der Desktop scheint verschwommen durch (ab Windows 11 22H2)
 
 [update]
 enabled = true

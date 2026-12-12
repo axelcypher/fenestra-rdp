@@ -14,18 +14,20 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, Vec2, ViewportCommand};
+use eframe::egui::{self, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Vec2, ViewportCommand};
 
+use super::icons::{self, Icon};
 use super::kit;
-use super::theme::{self, icon, palette};
+use super::theme::{self, palette};
 use crate::platform::{self, Hwnd};
 use crate::session::{Control, Phase};
 
-/// The size of the open toolbar with icons, without them (short words instead), and of the
-/// handle it shrinks to.
-const OPEN_ICONS: Vec2 = Vec2::new(452.0, 36.0);
-const OPEN_WORDS: Vec2 = Vec2::new(760.0, 36.0);
+/// The size of the open toolbar and of the handle it shrinks to.
+const OPEN: Vec2 = Vec2::new(424.0, 36.0);
 const HANDLE: Vec2 = Vec2::new(128.0, 8.0);
+/// The lower corners of the toolbar and of the handle (the upper ones touch the session's edge).
+const CORNER: u8 = 8;
+const HANDLE_CORNER: u8 = 6;
 
 /// How long the toolbar stays open after the pointer left it, and after the connection opened.
 const STAY_OPEN: f64 = 1.2;
@@ -48,7 +50,6 @@ pub struct Toolbar {
     pub profile: String,
     /// The title of its window ([`crate::session::toolbar_title`]), to find it.
     pub title: String,
-    pub has_icons: bool,
     pub inbox: Inbox,
     pub main_window: Option<Hwnd>,
 }
@@ -62,17 +63,18 @@ struct Memory {
 }
 
 /// The window of the toolbar titled `title`. It starts outside the screen; the watcher moves it
-/// over the session.
-pub fn viewport(title: String, has_icons: bool) -> egui::ViewportBuilder {
+/// over the session. It is transparent around its rounded lower corners.
+pub fn viewport(title: String) -> egui::ViewportBuilder {
     egui::ViewportBuilder::default()
         .with_title(title)
         .with_decorations(false)
+        .with_transparent(true)
         .with_resizable(false)
         .with_always_on_top()
         .with_taskbar(false)
         .with_active(false)
         .with_position(egui::pos2(-30000.0, -30000.0))
-        .with_inner_size(if has_icons { OPEN_ICONS } else { OPEN_WORDS })
+        .with_inner_size(OPEN)
 }
 
 /// `h:mm:ss`.
@@ -83,7 +85,6 @@ pub fn duration(seconds: u64) -> String {
 impl Toolbar {
     /// Draws the toolbar (the viewport's callback).
     pub fn show(&self, ctx: &egui::Context) {
-        theme::follow(ctx);
         let p = palette();
         let now = ctx.input(|i| i.time);
         self.register_window();
@@ -106,21 +107,27 @@ impl Toolbar {
             (s.pinned, since)
         };
         let open = pinned || now < memory.open_until;
-        let size = match (open, self.has_icons) {
-            (false, _) => HANDLE,
-            (true, true) => OPEN_ICONS,
-            (true, false) => OPEN_WORDS,
-        };
+        let size = if open { OPEN } else { HANDLE };
         if memory.size != Some(size) {
             ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
             memory.size = Some(size);
         }
-        let frame = egui::Frame::new().fill(p.surface).stroke(Stroke::new(1.0_f32, p.border_strong));
-        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            // `#0C0C0C` at 95 % with an edge of white at 12 %, rounded below; the panel reaches
+            // above the window, so its upper edge is not drawn.
+            let rect = ctx.content_rect();
+            let corner = if open { CORNER } else { HANDLE_CORNER };
+            let panel = Rect::from_min_max(rect.min - Vec2::new(0.0, 4.0), rect.max);
+            ui.painter().rect(
+                panel,
+                CornerRadius { nw: 0, ne: 0, sw: corner, se: corner },
+                p.menu,
+                Stroke::new(1.0_f32, Color32::from_white_alpha(31)),
+                StrokeKind::Inside,
+            );
             if open {
                 self.bar(ui, pinned, since);
             } else {
-                let rect = ui.max_rect();
                 let pill = egui::Rect::from_center_size(rect.center(), Vec2::new(36.0, 3.0));
                 ui.painter().rect_filled(pill, CornerRadius::same(2), p.weak);
             }
@@ -147,90 +154,97 @@ impl Toolbar {
     fn bar(&self, ui: &mut egui::Ui, pinned: bool, since: Option<Instant>) {
         let p = palette();
         ui.horizontal_centered(|ui| {
-            ui.add_space(10.0);
+            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.add_space(12.0);
             let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 4.0, p.ok);
+            ui.add_space(8.0);
             let clock = since.map(|s| duration(s.elapsed().as_secs())).unwrap_or_default();
             // The hint of the button under the pointer replaces name and time.
             let hint_id = egui::Id::new(("fenestra-toolbar-hint", ui.ctx().viewport_id()));
             let hint: Option<String> = ui.ctx().data(|d| d.get_temp(hint_id));
-            let status = hint.unwrap_or_else(|| format!("{}  {clock}", self.profile));
-            let width = if self.has_icons { 180.0 } else { 200.0 };
+            let mut status = egui::text::LayoutJob::default();
+            let small = |family: egui::FontFamily| egui::FontId::new(theme::SMALL_SIZE, family);
+            let format = |family, color| egui::TextFormat { font_id: small(family), color, ..Default::default() };
+            match hint {
+                Some(hint) => status.append(&hint, 0.0, format(egui::FontFamily::Proportional, p.text)),
+                None => {
+                    status.append(&self.profile, 0.0, format(theme::semibold(), p.text));
+                    status.append(&clock, 8.0, format(egui::FontFamily::Proportional, p.weak));
+                }
+            }
+            let width = 180.0;
             ui.allocate_ui_with_layout(
                 Vec2::new(width, 24.0),
                 egui::Layout::left_to_right(egui::Align::Center),
                 |ui| {
                     ui.set_min_width(width);
-                    ui.add(egui::Label::new(RichText::new(status).size(theme::SMALL_SIZE).color(p.text)).truncate());
+                    ui.add(egui::Label::new(status).truncate());
                 },
             );
-            let mut hovered: Option<&str> = None;
-            let mut tool = |ui: &mut egui::Ui, glyph: char, word: &str, tip: &'static str, color: Color32| {
-                let clicked = self.tool_button(ui, glyph, word, color);
-                if clicked.hovered() {
-                    hovered = Some(tip);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(4.0);
+                let mut hovered: Option<&str> = None;
+                let mut tool = |ui: &mut egui::Ui, glyph: Icon, tip: &'static str, color: Color32, on: bool| {
+                    let clicked = tool_button(ui, glyph, tip, color, on);
+                    if clicked.hovered() {
+                        hovered = Some(tip);
+                    }
+                    // The second click of a double click would toggle full screen or the grab back.
+                    kit::single_click(&clicked)
+                };
+                // Right to left: Trennen is the last button.
+                if tool(ui, Icon::Close, "Verbindung trennen", p.error, false) {
+                    self.control.disconnect();
                 }
-                // The second click of a double click would toggle full screen or the grab back.
-                kit::single_click(&clicked)
-            };
-            if tool(ui, icon::FULLSCREEN, "Vollbild", "Vollbild ein oder aus", p.text) {
-                self.control.toggle_fullscreen();
-            }
-            if tool(ui, icon::MINIMIZE, "Minimieren", "Sitzung minimieren", p.text) {
-                self.control.minimize();
-            }
-            if tool(ui, icon::KEYBOARD, "Eingabe", "Tastatur und Maus fangen oder freigeben", p.text) {
-                self.control.toggle_grab();
-            }
-            if tool(ui, icon::REFRESH, "Neu", "Neu verbinden", p.text) {
-                self.control.reconnect();
-            }
-            if tool(ui, icon::SETTINGS, "Einstellungen", "Einstellungen dieser Verbindung", p.text) {
-                self.inbox
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .push(Request::OpenSettings(self.profile.clone()));
-                if let Some(main) = self.main_window {
-                    platform::restore(main);
+                // Pinned: the same pin, lit (white at 12 %), as in the mock-ups.
+                let pin_tip = if pinned { "Lösen (automatisch ausblenden)" } else { "Toolbar anheften" };
+                if tool(ui, Icon::Pin, pin_tip, p.text, pinned) {
+                    self.control.set_pinned(!pinned);
                 }
-                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
-            }
-            let (pin_glyph, pin_word, pin_tip) = if pinned {
-                (icon::UNPIN, "Lösen", "Toolbar automatisch ausblenden")
-            } else {
-                (icon::PIN, "Anheften", "Toolbar anheften")
-            };
-            if tool(ui, pin_glyph, pin_word, pin_tip, p.text) {
-                self.control.set_pinned(!pinned);
-            }
-            if tool(ui, icon::DISCONNECT, "Trennen", "Verbindung trennen", p.error) {
-                self.control.disconnect();
-            }
-            ui.ctx().data_mut(|d| match hovered {
-                Some(tip) => d.insert_temp(hint_id, tip.to_owned()),
-                None => d.remove::<String>(hint_id),
+                if tool(ui, Icon::Gear, "Einstellungen dieser Verbindung", p.text, false) {
+                    self.inbox
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(Request::OpenSettings(self.profile.clone()));
+                    if let Some(main) = self.main_window {
+                        platform::restore(main);
+                    }
+                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+                }
+                if tool(ui, Icon::Refresh, "Neu verbinden", p.text, false) {
+                    self.control.reconnect();
+                }
+                if tool(ui, Icon::Keyboard, "Eingabe fangen oder freigeben", p.text, false) {
+                    self.control.toggle_grab();
+                }
+                if tool(ui, Icon::Minimize, "Sitzung minimieren", p.text, false) {
+                    self.control.minimize();
+                }
+                if tool(ui, Icon::Fullscreen, "Vollbild ein oder aus", p.text, false) {
+                    self.control.toggle_fullscreen();
+                }
+                ui.ctx().data_mut(|d| match hovered {
+                    Some(tip) => d.insert_temp(hint_id, tip.to_owned()),
+                    None => d.remove::<String>(hint_id),
+                });
             });
         });
     }
+}
 
-    /// A flat button: the icon (or word), a fill under the pointer.
-    fn tool_button(&self, ui: &mut egui::Ui, glyph: char, word: &str, color: Color32) -> egui::Response {
-        let p = palette();
-        let text = if self.has_icons {
-            RichText::new(glyph.to_string()).family(theme::icons()).size(14.0).color(color)
-        } else {
-            RichText::new(word).size(theme::SMALL_SIZE).color(color)
-        };
-        let galley = egui::WidgetText::from(text).into_galley(ui, None, f32::INFINITY, egui::TextStyle::Button);
-        let width = if self.has_icons { 30.0 } else { galley.size().x + 16.0 };
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 28.0), Sense::click());
-        if response.hovered() {
-            ui.painter().rect_filled(rect, CornerRadius::same(6), p.surface_hover);
-        }
-        let pos = rect.center() - galley.size() / 2.0;
-        ui.painter().galley(pos, galley, color);
-        response
+/// A flat button of the toolbar (26 × 26): the icon, white at 12 % under the pointer or when `on`.
+fn tool_button(ui: &mut egui::Ui, icon: Icon, tip: &str, color: Color32, on: bool) -> egui::Response {
+    let p = palette();
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(theme::INPUT_HEIGHT), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+    if response.hovered() || on {
+        let fill = if response.is_pointer_button_down_on() { p.pressed } else { p.hover };
+        ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS_SMALL), fill);
     }
+    icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(16.0)), icon, color);
+    response
 }
 
 #[cfg(test)]

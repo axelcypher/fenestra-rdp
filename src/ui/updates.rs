@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText, ViewportCommand};
 
-use super::kit::{self, Tone};
+use super::icons::Icon;
+use super::kit::{self, Kind, Tone};
 use super::theme::{self, palette};
 use super::{App, Notice, version};
 use crate::config::{UpdateChannel, UpdateSettings};
@@ -100,11 +101,11 @@ fn show_activity(ui: &mut egui::Ui, status: &Status) {
     if let Some((line, progress)) = activity_line(status) {
         match progress {
             Some(p) => {
-                ui.add(egui::ProgressBar::new(p).desired_width(320.0).text(line));
+                kit::progress(ui, &line, p, 320.0);
             }
             None => {
                 ui.horizontal(|ui| {
-                    ui.spinner();
+                    kit::spinner(ui);
                     ui.label(line);
                 });
             }
@@ -150,7 +151,10 @@ impl App {
         match offer(self.restart_pending.is_some(), !self.sessions.is_empty(), available.as_deref()) {
             Offer::Nothing => {}
             Offer::Update(version) => {
-                if kit::button(ui, &format!("Update {version}")).on_hover_text("Neue Version ansehen").clicked() {
+                if kit::icon_text_button(ui, Icon::Refresh, &format!("Update {version}"))
+                    .on_hover_text("Neue Version ansehen")
+                    .clicked()
+                {
                     self.ask_update();
                 }
             }
@@ -176,17 +180,16 @@ impl App {
                 None,
                 |ui| {
                     let before = settings.clone();
-                    if ui.radio(!settings.enabled, "Aus").clicked() {
+                    if kit::radio(ui, !settings.enabled, "Aus").clicked() {
                         settings.enabled = false;
                     }
-                    if ui.radio(settings.enabled && settings.channel == UpdateChannel::Stable, "Releases").clicked() {
+                    let stable = settings.enabled && settings.channel == UpdateChannel::Stable;
+                    if kit::radio(ui, stable, "Releases").clicked() {
                         settings.enabled = true;
                         settings.channel = UpdateChannel::Stable;
                     }
-                    if ui
-                        .radio(settings.enabled && settings.channel == UpdateChannel::Prerelease, "Auch Vorabversionen")
-                        .clicked()
-                    {
+                    let pre = settings.enabled && settings.channel == UpdateChannel::Prerelease;
+                    if kit::radio(ui, pre, "Auch Vorabversionen").clicked() {
                         settings.enabled = true;
                         settings.channel = UpdateChannel::Prerelease;
                     }
@@ -195,13 +198,12 @@ impl App {
             );
             if settings.enabled {
                 kit::row(ui, "Suchen", None, None, |ui| {
-                    egui::ComboBox::from_id_salt("update-interval")
-                        .selected_text(interval_label(settings.interval_hours))
-                        .show_ui(ui, |ui| {
-                            for (hours, label) in INTERVALS {
-                                changed |= ui.selectable_value(&mut settings.interval_hours, hours, label).changed();
-                            }
-                        });
+                    let selected = interval_label(settings.interval_hours);
+                    kit::combo(ui, "update-interval", &selected, 180.0, |ui| {
+                        for (hours, label) in INTERVALS {
+                            changed |= kit::choice(ui, &mut settings.interval_hours, hours, label).changed();
+                        }
+                    });
                 });
             }
         });
@@ -261,10 +263,15 @@ impl App {
                 }
             });
             kit::row(ui, "", None, None, |ui| {
-                if ui.add_enabled(status.activity == Activity::Idle, egui::Button::new("Jetzt prüfen")).clicked() {
+                let idle = status.activity == Activity::Idle;
+                if ui
+                    .add_enabled_ui(idle, |ui| kit::icon_text_button(ui, Icon::Refresh, "Jetzt prüfen"))
+                    .inner
+                    .clicked()
+                {
                     self.updates.check();
                 }
-                if kit::button(ui, "Release-Seite").clicked() {
+                if kit::action(ui, Kind::Normal, Some(Icon::External), "Release-Seite", "").clicked() {
                     platform::open_url(RELEASES_PAGE);
                 }
             });
@@ -286,18 +293,16 @@ impl App {
         let busy = status.activity != Activity::Idle;
         let sessions = !self.sessions.is_empty();
         let mut close = false;
-        egui::Modal::new(egui::Id::new("update")).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
+        kit::modal(ctx, "update").show(ctx, |ui| {
             ui.set_width(460.0);
-            ui.label(
-                RichText::new(format!("Fenestra {} installieren?", release.version))
-                    .family(theme::semibold())
-                    .size(theme::SECTION_SIZE),
-            );
+            kit::dialog_title(ui, &format!("Fenestra {} installieren?", release.version));
             kit::weak(ui, &format!("Installiert: {} · Neu: {}", version(), release.version));
             if !release.notes.is_empty() {
-                ui.add_space(6.0);
-                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    ui.add(egui::Label::new(release.notes.as_str()).wrap());
+                ui.add_space(8.0);
+                kit::inset(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                        ui.add(egui::Label::new(release.notes.as_str()).wrap());
+                    });
                 });
             }
             ui.add_space(8.0);
@@ -317,15 +322,14 @@ impl App {
             if let Some(e) = &status.install_error {
                 error_line(ui, e, Tone::Error);
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            kit::dialog_buttons(ui, |ui| {
                 if status.not_installable.is_none() {
                     let can = !busy && !sessions;
                     if ui.add_enabled_ui(can, |ui| kit::primary(ui, "Installieren")).inner.clicked() {
                         self.updates.install(&release.version);
                     }
                 }
-                if kit::button(ui, "Release-Seite").clicked() {
+                if kit::action(ui, Kind::Normal, Some(Icon::External), "Release-Seite", "").clicked() {
                     platform::open_url(&release.page);
                 }
                 let label = if busy { "Im Hintergrund weiter" } else { "Später" };
@@ -382,7 +386,7 @@ impl App {
 
 /// *Neu starten*, usable once no connection runs; whether it was clicked.
 fn restart_button(ui: &mut egui::Ui, usable: bool) -> bool {
-    ui.add_enabled_ui(usable, |ui| kit::primary(ui, "Neu starten"))
+    ui.add_enabled_ui(usable, |ui| kit::action(ui, Kind::Primary, Some(Icon::Refresh), "Neu starten", ""))
         .inner
         .on_hover_text("Fenestra mit der neuen Version neu starten")
         .on_disabled_hover_text("Erst alle Verbindungen trennen")

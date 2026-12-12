@@ -33,6 +33,10 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 | Vollbild-Knopf und Taskleiste (PR #4) | 2 | 9.0 | bestanden | [vollbild-taskleiste-attempt-2.md](vollbild-taskleiste-attempt-2.md) |
 | Monitor mit 64×64 gemessen | 1 | 8.4 | nicht bestanden | [monitor-64x64-attempt-1.md](monitor-64x64-attempt-1.md) |
 | Monitor mit 64×64 gemessen | 2 | 8.7 | bestanden | [monitor-64x64-attempt-2.md](monitor-64x64-attempt-2.md) |
+| Aussehen Latinum Glas | 1 | 8.1 | nicht bestanden | [latinum-glas-attempt-1.md](latinum-glas-attempt-1.md) |
+| Aussehen Latinum Glas | 2 | 8.4 | nicht bestanden | [latinum-glas-attempt-2.md](latinum-glas-attempt-2.md) |
+| Aussehen Latinum Glas | 3 | 8.8 | bestanden | [latinum-glas-attempt-3.md](latinum-glas-attempt-3.md) |
+| Aussehen Latinum Glas (Nachtrag) | 4 | 8.8 | bestanden | [latinum-glas-attempt-4.md](latinum-glas-attempt-4.md) |
 
 ## Offene Punkte
 
@@ -125,3 +129,35 @@ bei jedem Start, die Optionen entscheiden nur, ob die Messung in die geprüfte L
 `/app:` genannt) und M2-N3 (eine unlesbare DPI heißt im Protokoll „unbekannt“). Die Review-Tests
 aus Versuch 2 stecken in den regulären Tests (`args`, `platform`). Offen bleibt die eigentliche
 Ursache.
+
+Aussehen Latinum Glas: bestanden mit 8.8 in Versuch 3 (geprüft auf `305895e`; Versuch 1 auf
+`5f671f7`: 8.1, Versuch 2 auf `02981f7`: 8.4). Behoben: LG1-M2, LG1-M3, LG1-N1, LG1-N5 (Versuch
+2), LG1-N2 („Release-Seite“ mit Fläche, „Entfernen“ beim Laufwerk, Pin im Ein-Zustand hell; die
+Tönung der Leiste „Speichern …“ ist begründet weggelassen), LG2-M1 (Richtung der Ziehkanten aus
+der Zeigerposition, Ecken bis zum äußersten Pixel, Test), LG2-N1 (Zeilen 40, Menüeinträge 28,
+Test), LG2-N2 (Knopftext 12 auf beiden Seiten) und LG2-N4. Restrisiko: LG1-M1/LG2-N3 (Grenze
+22621 getestet; ob der Desktop unter Windows 11 22H2+ verschwommen durchscheint, zeigt erst der
+Testbuild: im Pull Request als Prüfpunkt nennen und das Ergebnis in `docs/architecture.md`
+nachtragen). Teilweise offen: LG1-N3 (Entscheidung zum Andock-Menü) und LG1-N4 (Tests für
+Doppelklick, Ziehen der Leiste, Min/Max, maximiert, Knopfbreite und die Bausteine). Neu, alle
+niedrig: LG3-N1 (am inneren Rand der Ziehkanten, etwa 1,5 px, geht ein Druck verloren, etwa auf
+„ד bei x = 793.5–795), LG3-N2 (Hinweis „Lösen: Toolbar automatisch ausblenden“ und „Tastatur
+und Maus fangen oder freigeben“ werden im 180 px breiten Feld gekürzt), LG3-N3 (Karten oben und
+unten 6 höher als im Baukasten) und LG3-N4 (Menühöhe nur über den Test selbst gesetzt, Null an
+zwei Stellen). Review-Tests: `review-tests/latinum-glas_attempt_3.rs` (Test zum Einfügen in
+`chrome`, schlägt auf `305895e` fehl, LG3-N1); `latinum-glas_attempt_2.rs` (beide bestehen, der
+Test der Build-Grenze steckt in den regulären Tests); `latinum-glas_attempt_1.rs` baut nicht mehr,
+sein Inhalt steckt in den regulären Tests (`icons`, `chrome`).
+
+Aussehen Latinum Glas (Nachtrag nach `305895e`): bestanden mit 8.8 in Versuch 4 (geprüft auf
+`0cac411`). Behoben: LG3-N1 (Ziehkanten nur, solange der Zeiger auf dem Rand liegt; Klicks
+neben dem Rand gehen an Schließen und Titelleiste, Test übernommen) und LG3-N2 (kürzere
+Hinweise, alle unter 180 px). Dazu: zwei Dialoge dimmen einmal, gesperrte Knöpfe leuchten
+nicht. Weiter offen: LG3-N3, LG3-N4, Reste von LG1-N3/LG1-N4, Restrisiko LG1-M1/LG2-N3. Neu,
+beide niedrig: LG4-N1 (kommen Bewegung auf den Rand und Druck im selben Frame, etwa bei einem
+Touch-Tipp, geht der Druck verloren; auf `305895e` zog er die Größe) und LG4-N2 (Dimmen und
+gesperrte Knöpfe ohne Test, Kommentar zum Hilfetext beschreibt eine Wirkung, die die Änderung
+nicht hat, Ziehkanten in `docs/architecture.md` nicht nachgezogen). Review-Tests:
+`review-tests/latinum-glas_attempt_4.rs` (zum Einfügen in `chrome`;
+`a_press_that_arrives_with_the_move_still_resizes` schlägt auf `0cac411` fehl, die beiden
+anderen bestehen). Der Review-Test aus Versuch 3 steckt in den regulären Tests.

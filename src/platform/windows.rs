@@ -7,12 +7,14 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HWND, LPARAM, POINT, PROPERTYKEY, RECT, SetHandleInformation,
     WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{
-    DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    DWMSBT_NONE, DWMSBT_TRANSIENTWINDOW, DWMWA_BORDER_COLOR, DWMWA_SYSTEMBACKDROP_TYPE, DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DWMWCP_ROUND, DwmExtendFrameIntoClientArea,
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
@@ -24,6 +26,7 @@ use windows::Win32::Storage::EnhancedStorage::{
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
@@ -31,6 +34,7 @@ use windows::Win32::System::Threading::{
     TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
+use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext,
 };
@@ -41,11 +45,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow};
 use windows::Win32::UI::Shell::{SHStrDupW, SetCurrentProcessExplicitAppUserModelID};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateIcon, EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_TOPMOST, ICON_BIG, ICON_SMALL, InternalGetWindowText, IsIconic, IsWindow,
-    IsWindowVisible, MB_ICONERROR, MB_OK, MessageBoxW, PostMessageW, SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL,
-    SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowLongPtrW,
-    SetWindowPos, ShowWindowAsync, WM_CLOSE, WM_SETICON, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    CreateIcon, EnableMenuItem, EnumWindows, GWL_EXSTYLE, GetClientRect, GetForegroundWindow, GetSystemMenu,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_TOPMOST, ICON_BIG, ICON_SMALL,
+    InternalGetWindowText, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MB_ICONERROR, MB_OK, MF_BYCOMMAND,
+    MF_ENABLED, MF_GRAYED, MessageBoxW, PostMessageW, SC_CLOSE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE,
+    SW_HIDE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetMenuDefaultItem, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_CLOSE, WM_SETICON, WM_SYSCOMMAND, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW,
 };
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 
@@ -579,7 +586,8 @@ pub fn prepare_toolbar(h: Hwnd) {
             SetWindowLongPtrW(h, GWL_EXSTYLE, wanted);
         }
     }
-    let corner = DWMWCP_ROUND;
+    // Fenestra draws the toolbar's rounded lower corners itself; the upper ones touch the edge.
+    let corner = DWMWCP_DONOTROUND;
     // SAFETY: the attribute takes a DWM_WINDOW_CORNER_PREFERENCE of the size passed; older
     // Windows versions refuse it, which is fine.
     let _ = unsafe {
@@ -637,24 +645,82 @@ pub fn restore(h: Hwnd) {
     }
 }
 
-/// The Windows frame of the main window in Latinum's colours: dark or light title bar in the
-/// colour of the page.
-pub fn style_main_window(h: Hwnd, dark: bool) {
+/// The frame of the main window, which draws its own title bar: dark, rounded corners, the edge
+/// of Latinum Glas (white at 10 % over `#161616`) and DWM's shadow (a frame of one pixel at the
+/// bottom is enough for it; the top stays free, else Windows would draw its window buttons there).
+pub fn prepare_main_window(h: Hwnd) {
     let h = hwnd(h);
-    let dark_mode = BOOL::from(dark);
-    // COLORREF is 0x00BBGGRR: #161616 or #f5f5f5, the page colour of the theme.
-    let caption: u32 = if dark { 0x0016_1616 } else { 0x00f5_f5f5 };
-    // SAFETY: each attribute takes a value of the size passed; Windows 10 refuses the caption
-    // colour, which is fine.
+    let dark = BOOL::from(true);
+    let corner = DWMWCP_ROUND;
+    // COLORREF is 0x00BBGGRR.
+    let border: u32 = 0x002d_2d2d;
+    let margins = MARGINS { cxLeftWidth: 0, cxRightWidth: 0, cyTopHeight: 0, cyBottomHeight: 1 };
+    // SAFETY: each attribute takes a value of the size passed and `margins` lives for the call;
+    // Windows 10 refuses the corner and the edge colour, which is fine.
     unsafe {
         let _ = DwmSetWindowAttribute(
             h,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
-            (&raw const dark_mode).cast(),
-            size_of_val(&dark_mode) as u32,
+            (&raw const dark).cast(),
+            size_of_val(&dark) as u32,
         );
-        let _ =
-            DwmSetWindowAttribute(h, DWMWA_CAPTION_COLOR, (&raw const caption).cast(), size_of_val(&caption) as u32);
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const corner).cast(),
+            size_of_val(&corner) as u32,
+        );
+        let _ = DwmSetWindowAttribute(h, DWMWA_BORDER_COLOR, (&raw const border).cast(), size_of_val(&border) as u32);
+        let _ = DwmExtendFrameIntoClientArea(h, &raw const margins);
+    }
+}
+
+/// Switches DWM's acrylic backdrop (the blurred desktop behind the window, Windows 11 22H2 and
+/// later) on or off; returns whether the window has it now. Builds before [`super::ACRYLIC_BUILD`]
+/// get no backdrop (some accept the attribute and draw nothing).
+pub fn set_backdrop(h: Hwnd, on: bool) -> bool {
+    let on = on && super::acrylic_supported(build_number());
+    let kind = if on { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+    // SAFETY: the attribute takes a DWM_SYSTEMBACKDROP_TYPE of the size passed.
+    unsafe {
+        DwmSetWindowAttribute(hwnd(h), DWMWA_SYSTEMBACKDROP_TYPE, (&raw const kind).cast(), size_of_val(&kind) as u32)
+    }
+    .is_ok()
+        && on
+}
+
+/// Windows' build number, from `RtlGetVersion` (unlike `GetVersionExW` not shimmed for
+/// programs without a manifest); 0 when it fails.
+fn build_number() -> u32 {
+    let mut info = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+    // SAFETY: `info` is a writable OSVERSIONINFOW whose size field is set, as the call expects.
+    let status = unsafe { RtlGetVersion(&raw mut info) };
+    if status.is_ok() { info.dwBuildNumber } else { 0 }
+}
+
+/// Shows the window menu of `h` (Wiederherstellen, Verschieben, … Schließen) at `x, y` (screen
+/// pixels), as a right click on a title bar of Windows does, and runs the chosen entry.
+pub fn show_window_menu(h: Hwnd, x: i32, y: i32) {
+    let h = hwnd(h);
+    // SAFETY: the window menu belongs to our own window; the menu calls accept its handle, and the
+    // chosen command goes to the window as WM_SYSCOMMAND like a click in a Windows title bar.
+    unsafe {
+        let menu = GetSystemMenu(h, false);
+        if menu.is_invalid() {
+            return;
+        }
+        let maximized = IsZoomed(h).as_bool();
+        let state = |enabled: bool| MF_BYCOMMAND | if enabled { MF_ENABLED } else { MF_GRAYED };
+        let _ = EnableMenuItem(menu, SC_RESTORE, state(maximized));
+        let _ = EnableMenuItem(menu, SC_MOVE, state(!maximized));
+        let _ = EnableMenuItem(menu, SC_SIZE, state(!maximized));
+        let _ = EnableMenuItem(menu, SC_MINIMIZE, state(true));
+        let _ = EnableMenuItem(menu, SC_MAXIMIZE, state(!maximized));
+        let _ = SetMenuDefaultItem(menu, SC_CLOSE, 0);
+        let command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, x, y, None, h, None);
+        if command.0 != 0 {
+            let _ = PostMessageW(Some(h), WM_SYSCOMMAND, WPARAM(command.0 as usize), LPARAM(0));
+        }
     }
 }
 

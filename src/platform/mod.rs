@@ -29,6 +29,28 @@ pub fn http_client() -> Box<dyn crate::update::http::Http> {
 /// A window handle as a number (it is sent between threads).
 pub type Hwnd = isize;
 
+/// The first Windows build whose DWM draws the acrylic backdrop for `DWMWA_SYSTEMBACKDROP_TYPE`
+/// (Windows 11 22H2). Builds before it may accept the attribute and draw nothing, which would leave
+/// the veil over the unblurred desktop.
+pub const ACRYLIC_BUILD: u32 = 22621;
+
+/// Whether Windows build `build` draws the acrylic backdrop.
+pub const fn acrylic_supported(build: u32) -> bool {
+    build >= ACRYLIC_BUILD
+}
+
+#[cfg(test)]
+mod acrylic_tests {
+    #[test]
+    fn acrylic_from_windows_11_22h2() {
+        assert!(!super::acrylic_supported(0), "the build could not be read");
+        assert!(!super::acrylic_supported(19045), "Windows 10 22H2");
+        assert!(!super::acrylic_supported(22000), "Windows 11 21H2");
+        assert!(super::acrylic_supported(22621), "Windows 11 22H2");
+        assert!(super::acrylic_supported(26100), "Windows 11 24H2");
+    }
+}
+
 /// A rectangle in screen pixels; `right` and `bottom` are exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
@@ -440,7 +462,12 @@ mod fallback {
         false
     }
     pub fn restore(_hwnd: Hwnd) {}
-    pub fn style_main_window(_hwnd: Hwnd, _dark: bool) {}
+    pub fn prepare_main_window(_hwnd: Hwnd) {}
+    /// No backdrop: the window stays solid.
+    pub fn set_backdrop(_hwnd: Hwnd, _on: bool) -> bool {
+        false
+    }
+    pub fn show_window_menu(_hwnd: Hwnd, _x: i32, _y: i32) {}
     pub fn open_url(_url: &str) {}
     /// None known: the fallback stays off ([`super::fallback_is_exact`]).
     pub fn monitor_dpis() -> Vec<u32> {

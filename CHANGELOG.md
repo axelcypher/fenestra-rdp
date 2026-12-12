@@ -6,6 +6,18 @@ Alle nennenswerten Änderungen an Fenestra. Format nach
 
 ## [Unreleased]
 
+## [0.2.0] – 2026-12-12
+
+Erstes veröffentlichtes Release; 0.1.0 gab es nur als Testbuild.
+
+### Geändert
+
+- Neues Aussehen nach dem gemeinsamen Designsystem *Latinum Glas*: dunkler Schleier über dem
+  verschwommenen Desktop (ab Windows 11 22H2), Weiß als einziger Akzent, Liniensymbole statt der
+  Symbolschrift, eigene Titelleiste, neue Knöpfe, Schalter, Auswahllisten und Banner auf allen
+  Seiten, in allen Dialogen und in der Toolbar. Neues App-Symbol (Fenster im Fenster).
+- Fenestra bleibt dunkel, auch wenn Windows hell eingestellt ist.
+
 ### Behoben
 
 - Die Knöpfe einer Verbindung in der Liste (Verbinden, Bearbeiten, Menü) reagierten nicht: die
@@ -35,6 +47,8 @@ Alle nennenswerten Änderungen an Fenestra. Format nach
 
 ### Hinzugefügt
 
+- Einstellung *Durchscheinender Fensterhintergrund* (*Allgemein → Darstellung*,
+  `transparent-background`, Standard an); aus: deckender dunkler Hintergrund.
 - Updates von GitHub: Fenestra sucht im eingestellten Abstand nach einer neuen Version (aus,
   Releases oder auch Vorabversionen), kündigt sie einmal an und installiert sie nach
   Bestätigung (Prüfsumme, `fenestra.exe` ersetzen, Neustart). Zugang über das Lese-Token

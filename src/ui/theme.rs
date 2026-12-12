@@ -1,11 +1,10 @@
-//! Latinum's look, taken over from Tessera's settings (`crates/settings/src/ui/theme.rs` in
-//! `axelcypher/windowmanager`): the monochrome scheme in a dark and a light theme, Segoe UI,
-//! the sizes of controls and spaces. When Tessera's look changes, this file follows.
+//! Latinum's look, the design system *Latinum Glas* (shared by all Latinum apps; the tokens for
+//! Windows are the same as Cavea's): the window is a veil over the blurred desktop (`#161616` at
+//! 72 %), everything on it is a step of white; white is the only accent. Segoe UI Variable 13,
+//! controls 26 px high, corners 6 and 8 (`groessen.md`), line icons ([`super::icons`]).
 //!
-//! The colours are read through [`palette`], which follows the theme of the frame being drawn
-//! ([`follow`], called at the start of every frame of every window).
+//! Latinum Glas has one, dark theme: the windows stay dark when Windows is set to light.
 
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,140 +13,156 @@ use eframe::egui::{
     TextStyle, Theme, Vec2,
 };
 
-/// The colours of one theme (Tessera's `Palette`, the members Fenestra uses).
+/// White at `percent` % (premultiplied, as egui expects).
+const fn white(percent: u32) -> Color32 {
+    let a = (percent * 255 + 50) / 100;
+    Color32::from_rgba_premultiplied(a as u8, a as u8, a as u8, a as u8)
+}
+
+/// `rgb` at `alpha` (0–255), premultiplied.
+const fn tinted(r: u8, g: u8, b: u8, alpha: u8) -> Color32 {
+    Color32::from_rgba_premultiplied(mul(r, alpha), mul(g, alpha), mul(b, alpha), alpha)
+}
+
+/// `c * alpha / 255`, rounded.
+const fn mul(c: u8, alpha: u8) -> u8 {
+    ((c as u32 * alpha as u32 + 127) / 255) as u8
+}
+
+/// The colours of Latinum Glas (names of the shared Windows tokens in brackets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Palette {
-    /// The page and the title bar.
-    pub bg: Color32,
-    /// Cards and tiles.
+    /// The window without glass (Hintergrund.Fenster, `#161616`).
+    pub window: Color32,
+    /// The window over the blurred desktop (Hintergrund.Schleier, `#161616` at 72 %).
+    pub veil: Color32,
+    /// Cards and lists (Hintergrund.Flaeche, white 4 %).
     pub surface: Color32,
-    /// A card or button under the pointer.
-    pub surface_hover: Color32,
-    /// Edges of cards, separators.
-    pub border: Color32,
-    /// Stronger lines.
-    pub border_strong: Color32,
-    /// The accent: switch on, focus outline, the primary button.
-    pub accent: Color32,
-    /// The primary button under the pointer.
-    pub primary_hover: Color32,
-    /// Text on the accent.
-    pub on_accent: Color32,
-    /// Normal text.
+    /// Buttons and fields (Hintergrund.Erhoeht, white 8 %).
+    pub raised: Color32,
+    /// Under the pointer (Hintergrund.Schwebe, white 12 %).
+    pub hover: Color32,
+    /// Pressed and selected (Hintergrund.Gedrueckt and .Auswahl, white 16 %).
+    pub pressed: Color32,
+    /// Menus, drop-down lists, tooltips, dialogs and the toolbar (Hintergrund.Menue, `#0C0C0C` at 95 %).
+    pub menu: Color32,
+    /// Lines and the window edge (Rand, white 10 %).
+    pub line: Color32,
+    /// Separators in cards (Rand.Fein, white 8 %).
+    pub line_fine: Color32,
+    /// The edge of buttons and fields (Rand.Feld, white 14 %).
+    pub line_field: Color32,
+    /// The outline of a switch that is off, check boxes and radio buttons (Rand.Stark, white 35 %).
+    pub line_strong: Color32,
+    /// Text (Text, `#F2F2F2`).
     pub text: Color32,
-    /// Help lines and summaries.
+    /// Secondary text (Text.Gedimmt, `#A6A6A6`).
     pub weak: Color32,
-    /// Placeholders and values that are not set (italics).
-    pub unset: Color32,
-    pub error: Color32,
-    pub warning: Color32,
+    /// Placeholders and times (Text.Schwach, `#8B8B8B`).
+    pub faint: Color32,
+    /// Disabled (Text.Deaktiviert, `#6F6F6F`).
+    pub disabled: Color32,
+    /// The only accent: the primary button, a switch that is on, focus (Akzent, `#F2F2F2`).
+    pub accent: Color32,
+    /// Links (Akzent.Hell, white).
+    pub accent_bright: Color32,
+    /// The primary button under the pointer (Akzent.Dunkel, `#D9D9D9`).
+    pub accent_dark: Color32,
+    /// Text on the accent (Text.AufAkzent, `#161616`).
+    pub on_accent: Color32,
     pub ok: Color32,
     pub info: Color32,
-    /// Links.
-    pub link: Color32,
-    /// Shadow of dialogs.
+    pub warning: Color32,
+    pub error: Color32,
+    /// The close button of the title bar under the pointer (Fenster.Schliessen, Windows red).
+    pub close: Color32,
+    /// Shadow of dialogs and menus.
     pub shadow: Color32,
-    /// Fields: fill, fill under the pointer, edge, edge under the pointer.
-    pub field: Color32,
-    pub field_hover: Color32,
-    pub field_border: Color32,
-    pub field_border_hover: Color32,
 }
 
-/// The dark theme (Tessera's `DARK` and `DARK_FORM`).
-pub const DARK: Palette = Palette {
-    bg: Color32::from_rgb(0x16, 0x16, 0x16),
-    surface: Color32::from_rgb(0x1d, 0x1d, 0x1d),
-    surface_hover: Color32::from_rgb(0x24, 0x24, 0x24),
-    border: Color32::from_rgb(0x2a, 0x2a, 0x2a),
-    border_strong: Color32::from_rgb(0x33, 0x33, 0x33),
-    accent: Color32::from_rgb(0xe6, 0xe6, 0xe6),
-    primary_hover: Color32::from_rgb(0xf5, 0xf5, 0xf5),
+/// Latinum Glas.
+pub const GLASS: Palette = Palette {
+    window: Color32::from_rgb(0x16, 0x16, 0x16),
+    veil: tinted(0x16, 0x16, 0x16, 0xb8),
+    surface: white(4),
+    raised: white(8),
+    hover: white(12),
+    pressed: white(16),
+    menu: tinted(0x0c, 0x0c, 0x0c, 0xf2),
+    line: white(10),
+    line_fine: white(8),
+    line_field: white(14),
+    line_strong: white(35),
+    text: Color32::from_rgb(0xf2, 0xf2, 0xf2),
+    weak: Color32::from_rgb(0xa6, 0xa6, 0xa6),
+    faint: Color32::from_rgb(0x8b, 0x8b, 0x8b),
+    disabled: Color32::from_rgb(0x6f, 0x6f, 0x6f),
+    accent: Color32::from_rgb(0xf2, 0xf2, 0xf2),
+    accent_bright: Color32::WHITE,
+    accent_dark: Color32::from_rgb(0xd9, 0xd9, 0xd9),
     on_accent: Color32::from_rgb(0x16, 0x16, 0x16),
-    text: Color32::from_rgb(0xed, 0xed, 0xed),
-    weak: Color32::from_rgb(0x9a, 0x9a, 0x9a),
-    unset: Color32::from_rgb(0x8b, 0x8b, 0x8b),
-    error: Color32::from_rgb(0xe0, 0x7a, 0x7a),
-    warning: Color32::from_rgb(0xd6, 0xb2, 0x5e),
     ok: Color32::from_rgb(0x7f, 0xbf, 0x8f),
     info: Color32::from_rgb(0x8f, 0xa8, 0xc8),
-    link: Color32::from_rgb(0xd4, 0xd4, 0xd4),
-    shadow: Color32::from_black_alpha(140),
-    field: Color32::from_rgb(0x1a, 0x1a, 0x1a),
-    field_hover: Color32::from_rgb(0x24, 0x24, 0x24),
-    field_border: Color32::from_rgb(0x38, 0x38, 0x38),
-    field_border_hover: Color32::from_rgb(0x55, 0x55, 0x55),
+    warning: Color32::from_rgb(0xd6, 0xb2, 0x5e),
+    error: Color32::from_rgb(0xe0, 0x7a, 0x7a),
+    close: Color32::from_rgb(0xc4, 0x2b, 0x1c),
+    shadow: Color32::from_black_alpha(115),
 };
 
-/// The light theme (Tessera's `LIGHT` and `LIGHT_FORM`).
-pub const LIGHT: Palette = Palette {
-    bg: Color32::from_rgb(0xf5, 0xf5, 0xf5),
-    surface: Color32::WHITE,
-    surface_hover: Color32::from_rgb(0xee, 0xee, 0xee),
-    border: Color32::from_rgb(0xe3, 0xe3, 0xe3),
-    border_strong: Color32::from_rgb(0xcc, 0xcc, 0xcc),
-    accent: Color32::from_rgb(0x1f, 0x1f, 0x1f),
-    primary_hover: Color32::from_rgb(0x3a, 0x3a, 0x3a),
-    on_accent: Color32::WHITE,
-    text: Color32::from_rgb(0x16, 0x16, 0x16),
-    weak: Color32::from_rgb(0x5c, 0x5c, 0x5c),
-    unset: Color32::from_rgb(0x6a, 0x6a, 0x6a),
-    error: Color32::from_rgb(0xb3, 0x3a, 0x3a),
-    warning: Color32::from_rgb(0x85, 0x60, 0x0e),
-    ok: Color32::from_rgb(0x2e, 0x74, 0x42),
-    info: Color32::from_rgb(0x3b, 0x5d, 0x8a),
-    link: Color32::from_rgb(0x2b, 0x2b, 0x2b),
-    shadow: Color32::from_black_alpha(40),
-    field: Color32::WHITE,
-    field_hover: Color32::from_rgb(0xf0, 0xf0, 0xf0),
-    field_border: Color32::from_rgb(0xcf, 0xcf, 0xcf),
-    field_border_hover: Color32::from_rgb(0xa6, 0xa6, 0xa6),
-};
+/// The fill of a status (Erfolg.Flaeche and the others: the colour at 12 %).
+pub fn tone_fill(color: Color32) -> Color32 {
+    tinted(color.r(), color.g(), color.b(), 0x1f)
+}
 
-/// The height of every input widget (Tessera's `INPUT_HEIGHT`).
+/// The edge of a status (Erfolg.Rand and the others: the colour at 30 %).
+pub fn tone_edge(color: Color32) -> Color32 {
+    tinted(color.r(), color.g(), color.b(), 0x4d)
+}
+
+// Sizes: the shared sizes of Latinum Glas for Windows (`groessen.md` of the design system, the
+// same in every Latinum app).
+
+/// The height of buttons, fields, drop-down lists and icon buttons (26 × 26).
 pub const INPUT_HEIGHT: f32 = 26.0;
-/// Text sizes (Tessera's `BODY_SIZE`, `SMALL_SIZE`, `MONOSPACE_SIZE`, `HEADING_SIZE`, `SECTION_SIZE`).
-pub const BODY_SIZE: f32 = 14.0;
+/// The padding of a button's text (a field's is 8).
+pub const BUTTON_PADDING: f32 = 12.0;
+pub const FIELD_PADDING: i8 = 8;
+/// The minimum height of a row of settings (label and control).
+pub const ROW_HEIGHT: f32 = 40.0;
+/// The height of a menu entry.
+pub const MENU_ITEM_HEIGHT: f32 = 28.0;
+/// The height of the title bar and its buttons' width; the app symbol in it.
+pub const TITLE_HEIGHT: f32 = 36.0;
+pub const TITLE_BUTTON_WIDTH: f32 = 44.0;
+pub const TITLE_SYMBOL: f32 = 16.0;
+/// Text sizes: Segoe UI Variable Text 13, small 12; page titles 18/600, card titles and dialog
+/// titles 14/600, section heads 12/600 in the secondary colour.
+pub const BODY_SIZE: f32 = 13.0;
 pub const SMALL_SIZE: f32 = 12.0;
-pub const MONOSPACE_SIZE: f32 = 13.0;
-pub const HEADING_SIZE: f32 = 20.0;
-pub const SECTION_SIZE: f32 = 15.0;
-/// Corner radii (Tessera's `RADIUS`, `RADIUS_LARGE`).
-pub const RADIUS: u8 = 8;
-pub const RADIUS_LARGE: u8 = 12;
-/// Spaces (Tessera's `ITEM_SPACING`, `GROUP_GAP`, `EDGE`, `LABEL_WIDTH`).
-pub const ITEM_SPACING: Vec2 = Vec2::new(6.0, 4.0);
+pub const MONOSPACE_SIZE: f32 = 12.0;
+pub const HEADING_SIZE: f32 = 18.0;
+pub const SECTION_SIZE: f32 = 14.0;
+/// Icons in buttons and lists.
+pub const ICON_SIZE: f32 = 16.0;
+/// Corners: controls 6, cards, menus and windows 8, menu entries and small marks 4.
+pub const RADIUS: u8 = 6;
+pub const RADIUS_LARGE: u8 = 8;
+pub const RADIUS_SMALL: u8 = 4;
+/// Spaces (a grid of 4): between controls 8, between cards 12, the page's edge 16.
+pub const ITEM_SPACING: Vec2 = Vec2::new(8.0, 4.0);
 pub const GROUP_GAP: f32 = 12.0;
-pub const EDGE: f32 = 20.0;
-pub const LABEL_WIDTH: f32 = 200.0;
-/// The widest content column (Tessera's `CONTENT_MAX_WIDTH`).
+pub const EDGE: f32 = 16.0;
+pub const LABEL_WIDTH: f32 = 180.0;
+/// The widest content column.
 pub const CONTENT_MAX_WIDTH: f32 = 880.0;
-/// The size of a switch (Tessera's `SWITCH_SIZE`).
-pub const SWITCH_SIZE: Vec2 = Vec2::new(36.0, 20.0);
+/// The size of a switch.
+pub const SWITCH_SIZE: Vec2 = Vec2::new(32.0, 18.0);
+/// The box of a check box and the circle of a radio button.
+pub const MARK_SIZE: f32 = 16.0;
 
-thread_local! {
-    /// The theme of the frame being drawn (egui's default theme is dark).
-    static DARK_MODE: Cell<bool> = const { Cell::new(true) };
-}
-
-/// The colours of the theme of the frame being drawn.
+/// The colours of Latinum Glas.
 pub fn palette() -> &'static Palette {
-    if DARK_MODE.with(Cell::get) { &DARK } else { &LIGHT }
-}
-
-/// The palette of `theme`.
-pub const fn of(theme: Theme) -> &'static Palette {
-    match theme {
-        Theme::Dark => &DARK,
-        Theme::Light => &LIGHT,
-    }
-}
-
-/// Records the theme of the frame that is drawn now (for [`palette`]); returns whether it is dark.
-pub fn follow(ctx: &egui::Context) -> bool {
-    let dark = ctx.style().visuals.dark_mode;
-    DARK_MODE.with(|d| d.set(dark));
-    dark
+    &GLASS
 }
 
 /// The look of an input widget in one state.
@@ -155,67 +170,79 @@ fn widget(fill: Color32, border: Color32, text: Color32, width: f32) -> egui::st
     egui::style::WidgetVisuals {
         bg_fill: fill,
         weak_bg_fill: fill,
-        bg_stroke: Stroke::new(1.0_f32, border),
+        bg_stroke: Stroke::new(width, border),
         corner_radius: CornerRadius::same(RADIUS),
-        fg_stroke: Stroke::new(width, text),
+        fg_stroke: Stroke::new(1.0_f32, text),
         expansion: 0.0,
     }
 }
 
-/// `style` with the colours of `theme`, the font sizes and the compact spacing (Tessera's
-/// `styled`).
-pub fn styled(mut style: Style, theme: Theme) -> Style {
-    let p = of(theme);
+/// `style` in Latinum Glas: colours, font sizes and the compact spacing.
+pub fn styled(mut style: Style) -> Style {
+    let p = palette();
     let v = &mut style.visuals;
+    *v = egui::Visuals::dark();
     v.override_text_color = None;
     v.weak_text_color = Some(p.weak);
     v.error_fg_color = p.error;
     v.warn_fg_color = p.warning;
-    v.hyperlink_color = p.link;
-    v.disabled_alpha = 0.5;
-    v.panel_fill = p.bg;
-    v.window_fill = p.field;
-    v.window_stroke = Stroke::new(1.0_f32, p.border);
-    v.extreme_bg_color = p.field;
-    v.text_edit_bg_color = None;
+    v.hyperlink_color = p.accent_bright;
+    v.disabled_alpha = 0.45;
+    v.panel_fill = p.veil;
+    v.window_fill = p.menu;
+    v.window_stroke = Stroke::new(1.0_f32, p.line);
+    v.extreme_bg_color = p.raised;
+    v.text_edit_bg_color = Some(p.raised);
     v.faint_bg_color = p.surface;
-    v.code_bg_color = p.surface_hover;
+    v.code_bg_color = p.raised;
     v.window_corner_radius = CornerRadius::same(RADIUS_LARGE);
-    v.menu_corner_radius = CornerRadius::same(RADIUS);
-    v.window_shadow = Shadow { offset: [0, 10], blur: 28, spread: 0, color: p.shadow };
-    v.popup_shadow = Shadow { offset: [0, 6], blur: 16, spread: 0, color: p.shadow };
+    v.menu_corner_radius = CornerRadius::same(RADIUS_LARGE);
+    v.window_shadow = Shadow { offset: [0, 18], blur: 48, spread: 0, color: p.shadow };
+    v.popup_shadow = Shadow { offset: [0, 12], blur: 32, spread: 0, color: p.shadow };
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    v.selection.bg_fill = p.border_strong;
+    v.selection.bg_fill = p.pressed;
+    // Also the focus frame of text fields: 2 px white, as every focus ring.
     v.selection.stroke = Stroke::new(2.0_f32, p.accent);
-    v.text_cursor.stroke = Stroke::new(2.0_f32, p.accent);
+    v.text_cursor.stroke = Stroke::new(1.0_f32, p.accent);
+    v.striped = false;
+    v.button_frame = true;
     let w = &mut v.widgets;
     w.noninteractive = egui::style::WidgetVisuals {
-        bg_fill: p.bg,
+        bg_fill: p.surface,
         weak_bg_fill: p.surface,
-        bg_stroke: Stroke::new(1.0_f32, p.border),
+        bg_stroke: Stroke::new(1.0_f32, p.line_fine),
         corner_radius: CornerRadius::same(RADIUS),
         fg_stroke: Stroke::new(1.0_f32, p.text),
         expansion: 0.0,
     };
-    w.inactive = widget(p.field, p.field_border, p.text, 1.0);
-    w.hovered = widget(p.field_hover, p.field_border_hover, p.text, 1.5);
-    w.active = widget(p.field_hover, p.accent, p.text, 2.0);
-    w.open = widget(p.field, p.accent, p.text, 1.0);
-    w.active.bg_stroke.width = 2.0;
-    w.open.bg_stroke.width = 2.0;
-    // The rail of sliders and egui's check boxes use `bg_fill`: the edge colour keeps them visible.
-    w.inactive.bg_fill = p.field_border;
-    w.hovered.bg_fill = p.field_border_hover;
+    // Fields and buttons: white 8 % with an edge of 14 %; under the pointer 12 %, pressed 16 %;
+    // an open field (typing, an open list) has the 2 px focus edge in the accent.
+    w.inactive = widget(p.raised, p.line_field, p.text, 1.0);
+    w.hovered = widget(p.hover, p.line_field, p.text, 1.0);
+    w.active = widget(p.pressed, p.line_field, p.text, 1.0);
+    w.open = widget(p.raised, p.accent, p.text, 1.0);
     let s = &mut style.spacing;
     s.item_spacing = ITEM_SPACING;
-    s.button_padding = Vec2::new(10.0, 3.0);
+    s.button_padding = Vec2::new(BUTTON_PADDING, 3.0);
     s.interact_size.y = INPUT_HEIGHT;
     s.indent = 14.0;
-    s.icon_width = BODY_SIZE;
-    s.icon_width_inner = BODY_SIZE / 2.0;
-    s.icon_spacing = 6.0;
+    s.icon_width = 16.0;
+    s.icon_width_inner = 8.0;
+    s.icon_spacing = 8.0;
     s.menu_margin = Margin::same(4);
-    s.window_margin = Margin::same(10);
+    s.window_margin = Margin::same(12);
+    s.combo_height = 300.0;
+    // Thin scroll bars: the thumb white at 20 %, 35 % under the pointer.
+    s.scroll = egui::style::ScrollStyle {
+        foreground_color: true,
+        dormant_handle_opacity: 0.0,
+        active_handle_opacity: 0.2,
+        interact_handle_opacity: 0.35,
+        dormant_background_opacity: 0.0,
+        active_background_opacity: 0.0,
+        interact_background_opacity: 0.0,
+        ..egui::style::ScrollStyle::thin()
+    };
     let sizes = [
         (TextStyle::Small, SMALL_SIZE, FontFamily::Proportional),
         (TextStyle::Body, BODY_SIZE, FontFamily::Proportional),
@@ -229,34 +256,27 @@ pub fn styled(mut style: Style, theme: Theme) -> Style {
     style
 }
 
-/// Sets the styles of both themes (the windows follow the Windows setting).
+/// Sets Latinum Glas for both of egui's themes and keeps the dark one.
 pub fn install(ctx: &egui::Context) {
     for theme in [Theme::Dark, Theme::Light] {
-        ctx.style_mut_of(theme, |style| *style = styled(style.clone(), theme));
+        ctx.style_mut_of(theme, |style| *style = styled(style.clone()));
     }
-    follow(ctx);
+    ctx.set_theme(egui::ThemePreference::Dark);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Fonts.
 // ---------------------------------------------------------------------------------------------
 
-/// The font files of text, title, monospace and icons in the Windows font folder, in the order
-/// they are tried. They are read at run time and never shipped (licence).
+/// The font files of text, title and monospace in the Windows font folder, in the order they are
+/// tried. They are read at run time and never shipped (licence).
 const TEXT_FONTS: [&str; 2] = ["SegUIVar.ttf", "segoeui.ttf"];
 const SEMIBOLD_FONTS: [&str; 1] = ["seguisb.ttf"];
-const MONOSPACE_FONTS: [&str; 1] = ["CascadiaMono.ttf"];
-/// Segoe Fluent Icons (Windows 11), else Segoe MDL2 Assets (Windows 10).
-const ICON_FONTS: [&str; 2] = ["SegoeIcons.ttf", "segmdl2.ttf"];
+const MONOSPACE_FONTS: [&str; 2] = ["CascadiaMono.ttf", "consola.ttf"];
 
 /// The family of titles.
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
-}
-
-/// The family of the Windows icon font.
-pub fn icons() -> FontFamily {
-    FontFamily::Name("icons".into())
 }
 
 /// The font folder of Windows (`%WINDIR%\Fonts`).
@@ -307,7 +327,6 @@ pub struct UiFonts {
     pub text: Option<(&'static str, Vec<u8>)>,
     pub semibold: Option<(&'static str, Vec<u8>)>,
     pub monospace: Option<(&'static str, Vec<u8>)>,
-    pub icons: Option<(&'static str, Vec<u8>)>,
 }
 
 impl UiFonts {
@@ -316,13 +335,12 @@ impl UiFonts {
             text: read_font(dir, &TEXT_FONTS),
             semibold: read_font(dir, &SEMIBOLD_FONTS),
             monospace: read_font(dir, &MONOSPACE_FONTS),
-            icons: read_font(dir, &ICON_FONTS),
         }
     }
 }
 
-/// egui's fonts with the fonts found in front; the families [`semibold`] and [`icons`] always
-/// exist (falling back to the text fonts).
+/// egui's fonts with the fonts found in front; the family [`semibold`] always exists (falling
+/// back to the text fonts).
 pub fn font_definitions(found: UiFonts) -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let add = |fonts: &mut FontDefinitions, family: FontFamily, font: Option<(&str, Vec<u8>)>| {
@@ -334,10 +352,8 @@ pub fn font_definitions(found: UiFonts) -> FontDefinitions {
     add(&mut fonts, FontFamily::Proportional, found.text);
     add(&mut fonts, FontFamily::Monospace, found.monospace);
     let text = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
-    fonts.families.insert(semibold(), text.clone());
-    fonts.families.insert(icons(), text);
+    fonts.families.insert(semibold(), text);
     add(&mut fonts, semibold(), found.semibold);
-    add(&mut fonts, icons(), found.icons);
     fonts
 }
 
@@ -350,7 +366,7 @@ fn draws(fonts: &FontDefinitions) -> bool {
         let _ = trial.run(egui::RawInput::default(), |c| {
             egui::CentralPanel::default().show(c, |ui| {
                 for family in &families {
-                    ui.label(egui::RichText::new("Fenestra 0123 \u{e703}").family(family.clone()));
+                    ui.label(egui::RichText::new("Fenestra 0123 äöü").family(family.clone()));
                 }
             });
         });
@@ -358,39 +374,15 @@ fn draws(fonts: &FontDefinitions) -> bool {
     .is_ok()
 }
 
-/// Reads the Windows fonts once and gives them to egui. Returns whether the icon font is there
-/// (else the toolbar shows short words instead of icons).
-pub fn install_fonts(ctx: &egui::Context, dir: &Path) -> bool {
-    let found = UiFonts::read(dir);
-    let has_icons = found.icons.is_some();
-    let definitions = font_definitions(found);
+/// Reads the Windows fonts once and gives them to egui (egui's own fonts when they are missing or
+/// cannot be drawn).
+pub fn install_fonts(ctx: &egui::Context, dir: &Path) {
+    let definitions = font_definitions(UiFonts::read(dir));
     if draws(&definitions) {
         ctx.set_fonts(definitions);
-        has_icons
     } else {
         ctx.set_fonts(font_definitions(UiFonts::default()));
-        false
     }
-}
-
-/// Icons of Segoe Fluent Icons / Segoe MDL2 Assets (same code points in both).
-pub mod icon {
-    pub const CONNECT: char = '\u{e703}';
-    pub const EDIT: char = '\u{e70f}';
-    pub const DELETE: char = '\u{e74d}';
-    pub const ADD: char = '\u{e710}';
-    pub const SETTINGS: char = '\u{e713}';
-    pub const MORE: char = '\u{e712}';
-    pub const FULLSCREEN: char = '\u{e740}';
-    pub const MINIMIZE: char = '\u{e921}';
-    pub const KEYBOARD: char = '\u{e765}';
-    pub const REFRESH: char = '\u{e72c}';
-    pub const PIN: char = '\u{e718}';
-    pub const UNPIN: char = '\u{e77a}';
-    pub const DISCONNECT: char = '\u{e711}';
-    pub const IMPORT: char = '\u{e8b5}';
-    pub const BACK: char = '\u{e72b}';
-    pub const COPY: char = '\u{e8c8}';
 }
 
 #[cfg(test)]
@@ -411,17 +403,56 @@ mod tests {
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    /// Every text colour has 4.5:1 against every background it is drawn on, as in Tessera.
+    /// `top` (premultiplied) over the opaque `under`.
+    fn over(top: Color32, under: Color32) -> Color32 {
+        let a = f32::from(top.a()) / 255.0;
+        let mix = |t: u8, u: u8| (f32::from(t) + f32::from(u) * (1.0 - a)).round() as u8;
+        Color32::from_rgb(mix(top.r(), under.r()), mix(top.g(), under.g()), mix(top.b(), under.b()))
+    }
+
+    /// Every text colour has 4.5:1 against every surface it is drawn on, laid over the window
+    /// without glass and over the veil on a black desktop. Over a bright desktop the veil alone
+    /// keeps 4.5:1 only for the main text (tested below); DWM's acrylic lays its own dark tint and
+    /// the blur under the veil, how dark that ends up is checked on Windows, not here.
     #[test]
-    fn text_has_enough_contrast_in_both_themes() {
-        for p in [DARK, LIGHT] {
-            for bg in [p.bg, p.surface, p.surface_hover, p.field] {
-                for fg in [p.text, p.weak, p.unset, p.error, p.warning, p.ok, p.info, p.link] {
-                    assert!(contrast(fg, bg) >= 4.5, "{fg:?} on {bg:?}: {:.2}", contrast(fg, bg));
-                }
+    fn text_has_enough_contrast() {
+        let p = GLASS;
+        let window = p.window;
+        let menu = over(p.menu, window);
+        for bg in [window, over(p.veil, Color32::BLACK), over(p.surface, window), over(p.raised, window), menu] {
+            for fg in [p.text, p.weak, p.error, p.warning, p.ok, p.info, p.accent_bright] {
+                assert!(contrast(fg, bg) >= 4.5, "{fg:?} on {bg:?}: {:.2}", contrast(fg, bg));
             }
-            assert!(contrast(p.on_accent, p.accent) >= 4.5);
+            // Placeholders and times are secondary: 3:1.
+            assert!(contrast(p.faint, bg) >= 3.0, "{bg:?}: {:.2}", contrast(p.faint, bg));
         }
+        for tone in [p.ok, p.info, p.warning, p.error] {
+            let banner = over(tone_fill(tone), window);
+            for fg in [p.text, p.weak, tone] {
+                assert!(contrast(fg, banner) >= 4.5, "{fg:?} on {banner:?}");
+            }
+        }
+        let bright = over(p.veil, Color32::WHITE);
+        assert!(contrast(p.text, bright) >= 4.5, "{:.2}", contrast(p.text, bright));
+        assert!(contrast(p.on_accent, p.accent) >= 4.5);
+        assert!(contrast(p.on_accent, p.accent_dark) >= 4.5);
+    }
+
+    /// The translucent tokens are the shared values (`tokens-windows.md`): an opaque equivalent
+    /// over `#161616` within one step per channel.
+    #[test]
+    fn the_tokens_mix_like_the_shared_values() {
+        let p = GLASS;
+        let near = |a: Color32, b: Color32| {
+            a.r().abs_diff(b.r()) <= 1 && a.g().abs_diff(b.g()) <= 1 && a.b().abs_diff(b.b()) <= 1
+        };
+        assert!(near(over(p.surface, p.window), Color32::from_rgb(0x1f, 0x1f, 0x1f)));
+        assert!(near(over(p.hover, p.window), Color32::from_rgb(0x32, 0x32, 0x32)));
+        assert!(near(over(p.line, p.window), Color32::from_rgb(0x2d, 0x2d, 0x2d)));
+        assert_eq!(p.veil.a(), 0xb8);
+        assert_eq!(p.menu.a(), 0xf2);
+        assert!(near(over(tone_fill(p.ok), p.window), Color32::from_rgb(0x23, 0x2a, 0x24)));
+        assert!(near(over(tone_fill(p.error), p.window), Color32::from_rgb(0x2e, 0x22, 0x22)));
     }
 
     #[test]
@@ -434,7 +465,6 @@ mod tests {
     fn the_built_in_fonts_draw_and_the_families_exist() {
         let defs = font_definitions(UiFonts::default());
         assert!(defs.families.contains_key(&semibold()));
-        assert!(defs.families.contains_key(&icons()));
         assert!(draws(&defs));
     }
 }
