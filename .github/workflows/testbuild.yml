@@ -1,0 +1,28 @@
+name: Testbuild
+
+# A test build of every push to `dev`, and of any branch when started by hand: the zip with the
+# build number in its name (package.yml, channel `test`), kept as an artifact for 14 days and, on
+# helen, copied to the build folder. The version stays; only the build number grows
+# (docs/releasing.md). Nothing is published.
+
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: testbuild-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    uses: ./.github/workflows/package.yml
+    # Only dev is signed: a test build of another branch started by hand stays unsigned.
+    secrets:
+      LATINUM_SIGN_PFX_BASE64: ${{ github.ref == 'refs/heads/dev' && secrets.LATINUM_SIGN_PFX_BASE64 || '' }}
+      LATINUM_SIGN_PASSWORD: ${{ github.ref == 'refs/heads/dev' && secrets.LATINUM_SIGN_PASSWORD || '' }}
+    with:
+      channel: test

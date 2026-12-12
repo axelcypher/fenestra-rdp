@@ -1,0 +1,110 @@
+name: Release
+
+# Publishes a release of `main`, the release channel (docs/releasing.md): on a push to `main`
+# (the merged release pull request from `dev`), if the tag v<version> of the version in
+# Cargo.toml does not exist yet, the run builds the zip (package.yml, channel `release`), sets the
+# tag on the pushed commit and publishes the GitHub release with the section of CHANGELOG.md. If
+# the tag exists, the run ends with a notice. A manual run only builds (dry run); it needs the
+# signing secrets, which this workflow passes only on `main`.
+#
+# Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.event_name == 'push' && 'release' || format('release-dry-run-{0}', github.ref) }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Release or not
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      version: ${{ steps.check.outputs.version }}
+      tag: ${{ steps.check.outputs.tag }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Check
+        id: check
+        run: ./.github/scripts/release.sh check-release
+
+  package:
+    needs: check
+    if: needs.check.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/package.yml
+    # The signing secrets go only to runs on `main`: a release comes only from there (no tag
+    # starts this workflow), and a manual dry run on another branch or on a tag, which may name
+    # any commit, stops at the signing step of package.yml (docs/releasing.md#signieren).
+    # .github/scripts/check-signing.sh makes sure this guard stays.
+    secrets:
+      LATINUM_SIGN_PFX_BASE64: ${{ github.ref == 'refs/heads/main' && secrets.LATINUM_SIGN_PFX_BASE64 || '' }}
+      LATINUM_SIGN_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.LATINUM_SIGN_PASSWORD || '' }}
+    with:
+      channel: release
+      ref: ${{ github.sha }}
+
+  publish:
+    name: Tag and publish
+    needs: [check, package]
+    if: needs.check.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Tag the release
+        # A tag set by an earlier attempt must name this commit; otherwise the tag is set here,
+        # annotated like one made by hand (git tag -a).
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          head=$(git rev-parse HEAD)
+          rc=0
+          git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            git fetch -q --no-tags origin "+refs/tags/$TAG:refs/tags/$TAG"
+            commit=$(git rev-parse "$TAG^{commit}")
+            if [ "$commit" != "$head" ]; then
+              echo "::error::tag $TAG names $commit, not the built commit $head"
+              exit 1
+            fi
+            echo "Tag $TAG exists on $head."
+          elif [ "$rc" -eq 2 ]; then
+            git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              tag -a "$TAG" -m "Fenestra $VERSION" "$head"
+            git push origin "refs/tags/$TAG"
+            echo "Tagged $head as $TAG."
+          else
+            echo "::error::cannot list the tags of origin"
+            exit 1
+          fi
+      - name: Release text from CHANGELOG.md
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: ./.github/scripts/release.sh notes "$VERSION" > "$RUNNER_TEMP/notes.md"
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.package.outputs.name }}
+          path: dist
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ needs.check.outputs.tag }}
+          name: Fenestra ${{ needs.check.outputs.version }}
+          body_path: ${{ runner.temp }}/notes.md
+          files: dist/*
+          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
+          fail_on_unmatched_files: true
