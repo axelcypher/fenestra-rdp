@@ -948,7 +948,8 @@ impl App {
         });
         kit::section_title(ui, "Darstellung");
         kit::card(ui, |ui| {
-            let help = match (*glass, self.look) {
+            // The stored setting: right after switching on, the look follows only after saving.
+            let help = match (self.config.transparent_background, self.look) {
                 (true, Look::Solid) => {
                     "Dieses Windows bietet den Effekt nicht (ab Windows 11 22H2); das Fenster bleibt deckend."
                 }

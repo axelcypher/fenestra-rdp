@@ -169,13 +169,15 @@ pub const DIM: Color32 = Color32::from_black_alpha(115);
 /// A dialog in [`dialog_frame`] over the dimmed page. The title bar stays as it is and usable
 /// ([`super::chrome::title_bar`]): the dimming starts below it.
 pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
-    let mut page = ctx.content_rect();
-    page.min.y += theme::TITLE_HEIGHT;
-    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("fenestra-dim"))).rect_filled(
-        page,
-        CornerRadius::ZERO,
-        DIM,
-    );
+    // Once per frame, however many dialogs are open.
+    let dim = egui::Id::new("fenestra-dim");
+    let pass = ctx.cumulative_pass_nr();
+    if ctx.data(|d| d.get_temp::<u64>(dim)) != Some(pass) {
+        ctx.data_mut(|d| d.insert_temp(dim, pass));
+        let mut page = ctx.content_rect();
+        page.min.y += theme::TITLE_HEIGHT;
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, dim)).rect_filled(page, CornerRadius::ZERO, DIM);
+    }
     egui::Modal::new(egui::Id::new(id)).frame(dialog_frame(ctx)).backdrop_color(Color32::TRANSPARENT)
 }
 
@@ -264,8 +266,10 @@ pub fn action(ui: &mut Ui, kind: Kind, icon: Option<Icon>, text: &str, tip: &str
     let label = if text.is_empty() { tip } else { text };
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
     if ui.is_rect_visible(rect) {
-        let down = response.is_pointer_button_down_on();
-        let over = response.hovered();
+        // A disabled button does not light up (egui still reports the pointer over it).
+        let enabled = ui.is_enabled();
+        let down = enabled && response.is_pointer_button_down_on();
+        let over = enabled && response.hovered();
         let (fill, edge) = match kind {
             Kind::Primary => (if over || down { p.accent_dark } else { p.accent }, Color32::TRANSPARENT),
             Kind::Normal | Kind::Danger => (

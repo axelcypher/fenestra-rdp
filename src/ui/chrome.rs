@@ -161,16 +161,6 @@ pub fn resize_strips(rect: Rect) -> [Rect; 4] {
     [zone(l, t, r, t + EDGE), zone(l, b - EDGE, r, b), zone(l, t, l + EDGE, b), zone(r - EDGE, t, r, b)]
 }
 
-/// The direction of the strip `i` of [`resize_strips`] alone.
-fn strip_direction(i: usize) -> (ResizeDirection, CursorIcon) {
-    match i {
-        0 => (ResizeDirection::North, CursorIcon::ResizeVertical),
-        1 => (ResizeDirection::South, CursorIcon::ResizeVertical),
-        2 => (ResizeDirection::West, CursorIcon::ResizeHorizontal),
-        _ => (ResizeDirection::East, CursorIcon::ResizeHorizontal),
-    }
-}
-
 /// The direction a press at `pos` resizes the window `rect` in, and its pointer: within
 /// [`CORNER`] of a corner diagonally (up to the outermost pixel), elsewhere within [`EDGE`] of
 /// an edge along it; `None` inside.
@@ -215,18 +205,19 @@ pub fn resize_edges(ctx: &egui::Context) {
         .movable(false)
         .sense(Sense::hover())
         .show(ctx, |ui| {
+            // egui gives the pointer to a widget a few pixels before it reaches it. A strip is only
+            // there while the pointer is on the edge, so the window buttons and the title bar next
+            // to it keep their presses and no press falls between them.
+            let pointer = ctx.input(|i| i.pointer.latest_pos());
+            let Some((direction, cursor)) = pointer.and_then(|p| resize_direction(rect, p)) else {
+                return;
+            };
             for (i, strip) in resize_strips(rect).into_iter().enumerate() {
+                if !pointer.is_some_and(|p| strip.contains(p)) {
+                    continue;
+                }
                 let response = ui.interact(strip, Id::new(("fenestra-resize", i)), Sense::DRAG);
                 let over = response.hovered() || response.is_pointer_button_down_on();
-                // egui hands the pointer to a strip a few pixels before it reaches it: there the
-                // strip's own direction counts, so that no press is lost.
-                let Some((direction, cursor)) = response
-                    .hover_pos()
-                    .or(response.interact_pointer_pos())
-                    .map(|p| resize_direction(rect, p).unwrap_or_else(|| strip_direction(i)))
-                else {
-                    continue;
-                };
                 if over {
                     ctx.set_cursor_icon(cursor);
                 }
@@ -389,6 +380,10 @@ mod tests {
     #[test]
     fn a_press_next_to_the_edge_is_not_lost() {
         let cases = [(egui::pos2(794.0, 18.0), "close button"), (egui::pos2(400.0, 5.0), "title bar")];
+        let wanted = |what: &str, c: &ViewportCommand| match what {
+            "close button" => *c == ViewportCommand::Close,
+            _ => *c == ViewportCommand::StartDrag,
+        };
         let mut lost = Vec::new();
         for (at, what) in cases {
             let ctx = context();
@@ -408,10 +403,10 @@ mod tests {
             } else {
                 all.extend(commands(&ctx.run(input(vec![ev(at, false)]), |c| window(c, false))));
             }
-            if all.is_empty() {
-                lost.push((what, at));
+            if !all.iter().any(|c| wanted(what, c)) {
+                lost.push((what, at, all));
             }
         }
-        assert!(lost.is_empty(), "presses that do nothing: {lost:?}");
+        assert!(lost.is_empty(), "presses that do something else: {lost:?}");
     }
 }
