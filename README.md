@@ -1,104 +1,103 @@
 # Fenestra
 
-Leichter Starter für [FreeRDP](https://www.freerdp.com/) (`freerdp-sdl3.exe`) unter Windows:
-gespeicherte Verbindungen statt `.bat`, ein Einstellungsdialog und eine kleine Toolbar während
-der Verbindung. Teil der Latinum-Familie (Tessera, Castellan, Cavea, Scry) und im selben Design.
+Lightweight launcher for [FreeRDP](https://www.freerdp.com/) (`freerdp-sdl3.exe`) on Windows:
+saved connections instead of `.bat` files, a settings dialog and a small toolbar during the
+connection. Part of the Latinum family (Tessera, Castellan, Cavea, Scry) and in the same design.
 
-Passwörter liegen nie in der Konfiguration und nie in einer Befehlszeile, sondern in der
-Windows-Anmeldeinformationsverwaltung.
+Passwords are never stored in the configuration and never on a command line, but in the
+Windows Credential Manager.
 
-## Einrichten
+## Setup
 
-1. Den Zip-Ordner entpacken, zum Beispiel nach `F:\Tools\Fenestra`.
-2. `fenestra.exe` starten. Liegt `freerdp-sdl3.exe` daneben oder im `PATH`, findet Fenestra es
-   selbst; sonst den Pfad unter **Allgemein** eintragen. Fenestra braucht FreeRDP 3 oder neuer
-   (geprüft mit 3.26).
-3. **Aus .bat importieren**: die Zeile aus der bisherigen `.bat` einfügen, etwa
+1. Extract the zip folder, for example to `F:\Tools\Fenestra`.
+2. Start `fenestra.exe`. If `freerdp-sdl3.exe` sits next to it or is on the `PATH`, Fenestra finds
+   it on its own; otherwise enter the path under **Allgemein** (General). Fenestra needs FreeRDP 3
+   or newer (tested with 3.26).
+3. **Aus .bat importieren** (Import from .bat): paste the line from your existing `.bat`, for example
    `start .\freerdp-sdl3.exe /monitors:2 /f /w:1915 /h:1000 /window-position:1920x0 /v:pc.example.internal /u:user@example.com`.
-   Fenestra übernimmt Rechner, Benutzer, Monitore, Größe, Position und die übrigen Schalter;
-   Unbekanntes landet unter *Weitere Argumente*, ein Passwort (`/p:`, auch für Gateway oder
-   Proxy) wird nie übernommen.
-4. **Verbinden** (oder Doppelklick auf die Verbindung): Beim ersten Mal fragt Fenestra einmal
-   nach dem Passwort und legt es in der Anmeldeinformationsverwaltung ab (Eintrag
-   `fenestra/<benutzer>@<rechner>`). Vor dem Start prüft Fenestra, ob der Rechner antwortet;
-   „verbunden“ steht erst, wenn das Fenster der Sitzung offen ist.
+   Fenestra takes over the host, user, monitors, size, position and the remaining switches;
+   anything unknown ends up under *Weitere Argumente* (Additional arguments), and a password
+   (`/p:`, also for a gateway or proxy) is never taken over.
+4. **Verbinden** (Connect) (or double-click the connection): The first time, Fenestra asks once
+   for the password and stores it in the Credential Manager (entry
+   `fenestra/<benutzer>@<rechner>`). Before starting, Fenestra checks whether the host responds;
+   „verbunden“ (connected) is shown only once the session window is open.
 
-## Während der Verbindung
+## During the connection
 
-Oben mittig über der Sitzung sitzt die Toolbar. Sie zeigt Name und Dauer der Verbindung und hat
-Knöpfe für Vollbild, Minimieren, Tastatur und Maus fangen oder freigeben, Neu verbinden,
-Einstellungen, Anheften und Trennen. Ohne Anheften schrumpft sie kurz nach dem Verlassen zu
-einem schmalen Griff und öffnet sich wieder, wenn der Mauszeiger ihn berührt. Sie erscheint nur,
-solange die Sitzung im Vordergrund ist, und nimmt der Sitzung nie die Tastatur weg.
+The toolbar sits at the top centre above the session. It shows the name and duration of the
+connection and has buttons for full screen, minimise, grab or release keyboard and mouse,
+reconnect, settings, pin and disconnect. When not pinned, it shrinks to a narrow handle shortly
+after the mouse leaves it and opens again when the pointer touches the handle. It appears only
+while the session is in the foreground and never takes the keyboard away from the session.
 
-Vollbild und Fangen schickt die Toolbar als FreeRDPs Tastenkürzel (rechte Umschalttaste + Enter
-bzw. + G). Wer diese Kürzel in `sdl-freerdp.json` geändert hat, nutzt dafür die eigenen Tasten.
+The toolbar sends full screen and grab as FreeRDP's keyboard shortcuts (right Shift + Enter
+or + G). If you changed these shortcuts in `sdl-freerdp.json`, use your own keys for them.
 
-In der Taskleiste erscheint nur Fenestra: Die Fenster von FreeRDP liegen von Anfang an unter
-Fenestras Knopf, tragen Fenestras Symbol und heißen wie die Verbindung („Arbeit - Fenestra“, oder
-der eigene `/t:` aus den weiteren Argumenten). Wer Fenestra vor dieser Version angeheftet hat, löst
-die alte Anheftung und heftet Fenestra neu an (Fenestra hat jetzt eine eigene Kennung in der
-Taskleiste).
+Only Fenestra appears in the taskbar: FreeRDP's windows are grouped under Fenestra's button from
+the start, carry Fenestra's icon and are named after the connection („Arbeit - Fenestra“, or
+your own `/t:` from the additional arguments). If you pinned Fenestra before this version, unpin
+the old entry and pin Fenestra again (Fenestra now has its own taskbar identity).
 
-Pro Verbindung einstellbar: Toolbar automatisch ausblenden, immer zeigen oder aus.
+Configurable per connection: hide the toolbar automatically, always show it, or turn it off.
 
-## Signatur
+## Signature
 
-`fenestra.exe` ist mit dem Latinum-Zertifikat signiert, einem selbst ausgestellten Zertifikat
-für alle Latinum-Apps. Damit Windows den Herausgeber „Latinum“ kennt und nicht mehr nach einem
-unbekannten Herausgeber fragt, vertraut man ihm einmal, in einer PowerShell **als
-Administrator** im entpackten Ordner (dort liegt `latinum-codesign.cer`):
+`fenestra.exe` is signed with the Latinum certificate, a self-issued certificate for all
+Latinum apps. So that Windows knows the publisher „Latinum“ and no longer asks about an
+unknown publisher, you trust it once, in a PowerShell **as Administrator** in the extracted
+folder (that is where `latinum-codesign.cer` is):
 
 ```powershell
 Import-Certificate -FilePath .\latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\Root
 Import-Certificate -FilePath .\latinum-codesign.cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher
 ```
 
-Was das erlaubt: Der PC vertraut danach Programmen, die mit diesem Zertifikat signiert sind. Es
-taugt nur zum Signieren von Programmen (einziger Zweck Code-Signing, kein CA-Zertifikat, das
-Zertifikate für Webseiten ausstellen könnte; `packaging/sign.ps1` signiert mit keinem anderen).
-Wer den privaten Schlüssel hätte, könnte Programme signieren, denen dieser PC vertraut; er liegt
-deshalb nur auf helen und als Secret der Latinum-Repositorys. Rückgängig: das Zertifikat
-„Latinum“ in `certlm.msc` unter *Vertrauenswürdige Stammzertifizierungsstellen* und
-*Vertrauenswürdige Herausgeber* löschen.
+What this allows: the PC then trusts programs signed with this certificate. It is only good for
+signing programs (its sole purpose is code signing; it is not a CA certificate that could issue
+certificates for websites; `packaging/sign.ps1` signs with no other). Anyone holding the private
+key could sign programs that this PC trusts; it is therefore kept only on the maintainer's PC
+and as a secret of the Latinum repositories. To undo: delete the certificate „Latinum“ in
+`certlm.msc` under *Vertrauenswürdige Stammzertifizierungsstellen* (Trusted Root Certification
+Authorities) and *Vertrauenswürdige Herausgeber* (Trusted Publishers).
 
-SmartScreen kann eine aus dem Browser geladene Datei trotzdem noch einmal anhalten, weil es nur
-gekaufte Zertifikate mit Ruf kennt; Updates, die Fenestra selbst lädt, betrifft das nicht.
+SmartScreen may still hold up a file downloaded in the browser once more, because it only knows
+purchased certificates with a reputation; updates that Fenestra downloads itself are not affected.
 
-## Verknüpfung auf dem Desktop
+## Desktop shortcut
 
-`fenestra.exe --connect "Arbeitsplatz"` verbindet sofort; endet die Verbindung normal, schließt
-sich Fenestra wieder. Die fertige Zeile steht in den Einstellungen der Verbindung unter
-*Erweitert → Verknüpfung*.
+`fenestra.exe --connect "Arbeitsplatz"` connects immediately; when the connection ends normally,
+Fenestra closes again. The ready-made line is in the connection's settings under
+*Erweitert → Verknüpfung* (Advanced → Shortcut).
 
-## Passwort
+## Password
 
-* **Gespeichert** (Standard): Fenestra liest es beim Verbinden aus der
-  Anmeldeinformationsverwaltung und gibt es FreeRDP über die Standardeingabe
-  (`/args-from:stdin`), nicht über die Befehlszeile, die andere Programme sehen könnten.
-* **Jedes Mal fragen**: Fenestra speichert nichts; FreeRDP fragt selbst. Ein vorher gespeichertes
-  Passwort entfernt Fenestra beim Speichern, wenn keine andere Verbindung es nutzt.
-* Meldet der Server eine falsche Anmeldung, bietet Fenestra *Passwort ändern* an.
+* **Gespeichert** (Saved, default): Fenestra reads it from the Credential Manager when
+  connecting and passes it to FreeRDP via standard input (`/args-from:stdin`), not via the
+  command line, which other programs could see.
+* **Jedes Mal fragen** (Ask every time): Fenestra stores nothing; FreeRDP asks itself. When
+  saving, Fenestra removes a previously stored password if no other connection uses it.
+* If the server reports a failed logon, Fenestra offers *Passwort ändern* (Change password).
 
 ## Updates
 
-Fenestra fragt GitHub alle 6 Stunden nach einer neuen Version (einstellbar unter *Allgemein*:
-aus, nur Releases oder auch Vorabversionen; Abstand von stündlich bis wöchentlich). Eine neue
-Version wird einmal oben in der Liste angekündigt und bleibt danach als Knopf *Update X.Y.Z*
-im Kopf der Liste. Geladen wird erst, wenn du bestätigst: Fenestra prüft die Prüfsumme,
-ersetzt `fenestra.exe` und startet neu (dafür müssen alle Verbindungen getrennt sein).
+Fenestra asks GitHub for a new version every 6 hours (configurable under *Allgemein*: off,
+releases only or also pre-releases; interval from hourly to weekly). A new version is announced
+once at the top of the list and then stays as the button *Update X.Y.Z* in the list header.
+Nothing is downloaded until you confirm: Fenestra verifies the checksum, replaces
+`fenestra.exe` and restarts (all connections must be disconnected for this).
 
-Das Repository ist privat. Fenestra braucht deshalb das Lese-Token
-`latinum/github/releases` in der Anmeldeinformationsverwaltung; Castellan legt es an. Von Hand
-(fragt nach dem Token, es landet nicht in der Befehlszeile):
+The repository is private. Fenestra therefore needs the read token
+`latinum/github/releases` in the Credential Manager; Castellan creates it. By hand
+(prompts for the token, so it does not end up on the command line):
 
 ```bat
 cmdkey /generic:latinum/github/releases /user:latinum /pass
 ```
 
-## Konfiguration
+## Configuration
 
-`%APPDATA%\Fenestra\config.toml`, von Fenestra geschrieben und von Hand lesbar:
+`%APPDATA%\Fenestra\config.toml`, written by Fenestra and readable by hand:
 
 ```toml
 minimize-on-connect = true
@@ -131,8 +130,8 @@ clipboard = true
 audio = "local"            # "remote" oder "off"
 ```
 
-## Entwicklung
+## Development
 
-Rust 2024 (MSRV 1.89) mit eframe/egui. Aufbau und Entscheidungen:
-[docs/architecture.md](docs/architecture.md), Releases: [docs/releasing.md](docs/releasing.md),
-Reviews: [docs/reviews/README.md](docs/reviews/README.md), Arbeitsregeln: [CLAUDE.md](CLAUDE.md).
+Rust 2024 (MSRV 1.89) with eframe/egui. Structure and decisions:
+[docs/architecture.md](docs/architecture.md), releases: [docs/releasing.md](docs/releasing.md),
+reviews: [docs/reviews/README.md](docs/reviews/README.md), working rules: [CLAUDE.md](CLAUDE.md).
