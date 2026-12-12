@@ -201,8 +201,10 @@ einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befe
   (Raster 24, Strich 1,75, runde Enden) als egui-Linien; die Pfade sind SVG-Daten, ein kleiner
   Parser (M/L/H/V/A/Z) flacht sie ab. Damit braucht Fenestra keine Segoe Fluent Icons mehr, und
   Toolbar und Knöpfe sehen auf jedem Windows gleich aus. Das App-Symbol (F1, Fenster im Fenster)
-  kommt aus denselben Pfaden: `icons::app_icon_rgba` rastert Kachel und Linien für das
-  Fenstersymbol, `icons::paint_app_symbol` zeichnet das Symbol ohne Kachel in die Titelleiste.
+  kommt aus denselben Pfaden: `icons::app_icon_rgba` rastert das Symbol ohne Kachel als weiße
+  Linien auf durchsichtigem Grund (wie bei Tessera; Fenster, Taskleiste und die Fenster von
+  FreeRDP), mit einem Rand von je einem Sechzehntel und auf ganze Pixel ausgerichtet, damit es auch mit 16 px scharf
+  bleibt; `icons::paint_app_symbol` zeichnet dasselbe Symbol in die Titelleiste.
 * **Eigene Titelleiste** (`ui/chrome.rs`): das Hauptfenster ist ohne Rahmen
   (`with_decorations(false)`, durchsichtig), Fenestra zeichnet Titelleiste (36 hoch, Knöpfe 44 × 36,
   Schließen rot) und Ziehkanten selbst. Windows behält die Rahmenstile: Andocken, Alt+F4, das

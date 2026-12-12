@@ -89,7 +89,8 @@ pub fn run(options: Options) -> eframe::Result<()> {
     eframe::run_native("Fenestra", native, Box::new(move |cc| Ok(Box::new(App::new(cc, options)))))
 }
 
-/// The window icon: Fenestra's tile (F1 of the Latinum icons, a window in a window).
+/// The window icon: Fenestra's symbol (F1 of the Latinum icons, a window in a window), white
+/// lines on a transparent background.
 pub fn app_icon() -> egui::IconData {
     const N: u32 = 64;
     egui::IconData { rgba: icons::app_icon_rgba(N), width: N, height: N }
@@ -1392,12 +1393,14 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_is_square_and_has_transparent_corners() {
+    fn the_icon_is_square_and_transparent_around_its_lines() {
         let icon = app_icon();
         assert_eq!(icon.rgba.len(), (icon.width * icon.height * 4) as usize);
         assert_eq!(icon.rgba[3], 0, "the corner is transparent");
-        let center = ((32 * icon.width + 32) * 4) as usize;
-        assert_eq!(icon.rgba[center + 3], 0xff);
+        // No tile: the middle (inside the inner window) is transparent, the lines are white.
+        let center = ((icon.height / 2 * icon.width + icon.width / 2) * 4) as usize;
+        assert_eq!(icon.rgba[center + 3], 0);
+        assert!(icon.rgba.chunks_exact(4).any(|p| p == [255, 255, 255, 255]));
     }
 
     #[test]
