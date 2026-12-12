@@ -3,12 +3,12 @@
 //! The shapes are those of the design system *Latinum Glas* (Lucide-like lines on a 24 × 24 grid,
 //! stroke 1.75, round ends; the `I` table of the design system's mock-up kit). They are kept as
 //! SVG path data, turned into lines once ([`outlines`]) and drawn at any size by [`paint`].
-//! Fenestra's symbol (F1, a window in a window) is drawn by [`paint_app`] and rendered into the
+//! Fenestra's symbol (F1, a window in a window) is drawn by [`paint_app_symbol`] and rendered into the
 //! window icon by [`app_icon_rgba`].
 
 use std::sync::OnceLock;
 
-use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2};
 
 /// The icons Fenestra uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -342,8 +342,8 @@ pub fn parse(data: &str) -> Result<Vec<Outline>, PathError> {
 pub fn outlines(icon: Icon) -> &'static [Outline] {
     static ALL: OnceLock<Vec<Vec<Outline>>> = OnceLock::new();
     let all = ALL.get_or_init(|| Icon::ALL.iter().map(|i| parse(i.path()).unwrap_or_default()).collect());
-    let index = Icon::ALL.iter().position(|i| *i == icon).unwrap_or(0);
-    all.get(index).map_or(&[], Vec::as_slice)
+    // An icon missing from `ALL` draws nothing rather than another icon (a test keeps `ALL` whole).
+    Icon::ALL.iter().position(|i| *i == icon).and_then(|index| all.get(index)).map_or(&[], Vec::as_slice)
 }
 
 /// Draws `outlines` (on a grid of `grid` units, placed into `rect`) with round ends and joins.
@@ -408,7 +408,8 @@ const TILE: f32 = 72.0;
 const TILE_RADIUS: f32 = 14.0;
 const TILE_EDGE: f32 = 1.6;
 const TILE_FILL: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0c);
-const TILE_EDGE_COLOR: Color32 = Color32::from_rgba_premultiplied(41, 41, 41, 41);
+/// The edge's share of white.
+const TILE_EDGE_WHITE: f32 = 0.16;
 /// The symbol's lines on the tile (the 108 grid of Android's adaptive icons, moved by 18).
 const SYMBOL: &str = "M18 16.56H54A4.32 4.32 0 0 1 58.32 20.88V49.68A4.32 4.32 0 0 1 54 54H18\
     A4.32 4.32 0 0 1 13.68 49.68V20.88A4.32 4.32 0 0 1 18 16.56Z\
@@ -424,21 +425,16 @@ fn symbol() -> &'static [Outline] {
     SYMBOL_LINES.get_or_init(|| parse(SYMBOL).unwrap_or_default())
 }
 
-/// Draws Fenestra's tile into `rect` (the title bar, 18 px).
-pub fn paint_app(painter: &Painter, rect: Rect) {
-    let scale = rect.width().min(rect.height()) / TILE;
-    let tile = Rect::from_center_size(rect.center(), Vec2::splat(TILE * scale));
-    let radius = CornerRadius::same((TILE_RADIUS * scale).round().clamp(0.0, 255.0) as u8);
-    painter.rect(
-        tile,
-        radius,
-        TILE_FILL,
-        Stroke::new((TILE_EDGE * scale).max(1.0), TILE_EDGE_COLOR),
-        StrokeKind::Inside,
-    );
-    stroke_outlines(painter, tile, TILE, symbol(), SYMBOL_STROKE, Color32::WHITE);
+/// Draws Fenestra's symbol without its tile, `color` lines fitted into `rect` (the title bar
+/// shows it like the line icons of the buttons).
+pub fn paint_app_symbol(painter: &Painter, rect: Rect, color: Color32) {
+    // As the Latinum icons draw it alone: `rect` is the view box 26–82 of the 108 grid (8–64 of
+    // the tile), the lines keep their room around them.
+    let scale = rect.width().min(rect.height()) / 56.0;
+    let tile = Rect::from_min_size(rect.center() - Vec2::splat(36.0) * scale, Vec2::splat(TILE * scale));
+    stroke_outlines(painter, tile, TILE, symbol(), SYMBOL_STROKE, color);
     let (centre, r) = SYMBOL_DOT;
-    painter.circle_filled(tile.min + centre.to_vec2() * scale, (r * scale).max(0.8), Color32::WHITE);
+    painter.circle_filled(tile.min + centre.to_vec2() * scale, (r * scale).max(0.8), color);
 }
 
 /// The distance from `p` to the segment `a`–`b`.
@@ -485,7 +481,7 @@ pub fn app_icon_rgba(size: u32) -> Vec<u8> {
             let white = cover(line - half_stroke).max(cover(p.distance(dot) - dot_r)).min(tile);
             // White over the edge (white at 16 %) over the tile's fill.
             let base = f32::from(TILE_FILL.r()) / 255.0;
-            let edged = base + (1.0 - base) * 0.16 * edge;
+            let edged = base + (1.0 - base) * TILE_EDGE_WHITE * edge;
             let value = edged + (1.0 - edged) * white;
             let v = (value * 255.0).round().clamp(0.0, 255.0) as u8;
             rgba.extend_from_slice(&[v, v, v, (tile * 255.0).round().clamp(0.0, 255.0) as u8]);
@@ -497,6 +493,76 @@ pub fn app_icon_rgba(size: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ALL` lists every icon once, in the order of the enum (`External` is the last variant).
+    #[test]
+    fn all_lists_every_icon() {
+        for (i, icon) in Icon::ALL.iter().enumerate() {
+            assert_eq!(*icon as usize, i, "{icon:?}");
+            assert!(!outlines(*icon).is_empty(), "{icon:?}");
+        }
+        assert_eq!(Icon::External as usize + 1, Icon::ALL.len());
+    }
+
+    fn bounds(outline: &Outline) -> Rect {
+        Rect::from_points(&outline.points)
+    }
+
+    /// The circles and rectangles of the design system's icons, written here as arcs, cover the
+    /// same boxes as in the mock-up kit (taken over from the review, `review-tests/`).
+    #[test]
+    fn the_drawn_icons_have_the_boxes_of_the_design_system() {
+        let near = |a: Rect, b: Rect| (a.min - b.min).length() < 0.05 && (a.max - b.max).length() < 0.05;
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(pos2(x0, y0), pos2(x1, y1));
+        assert!(near(bounds(&outlines(Icon::Copy)[0]), r(8.0, 8.0, 21.0, 21.0)));
+        assert!(near(bounds(&outlines(Icon::Monitor)[0]), r(3.0, 4.0, 21.0, 16.0)));
+        assert!(near(bounds(&outlines(Icon::Keyboard)[0]), r(2.0, 6.0, 22.0, 18.0)));
+        assert!(near(bounds(&outlines(Icon::Maximize)[0]), r(6.0, 6.0, 18.0, 18.0)));
+        assert!(near(bounds(&outlines(Icon::Gear)[0]), r(9.0, 9.0, 15.0, 15.0)));
+        assert!(near(bounds(&outlines(Icon::Key)[0]), r(4.0, 11.0, 12.0, 19.0)));
+        let more = outlines(Icon::More);
+        assert_eq!(more.len(), 3);
+        for (o, x) in more.iter().zip([5.0, 12.0, 19.0]) {
+            assert!(near(bounds(o), r(x - 1.0, 11.0, x + 1.0, 13.0)), "{:?}", bounds(o));
+        }
+    }
+
+    /// The window icon shows the white symbol on the tile at every size Windows asks for.
+    #[test]
+    fn the_app_icon_shows_the_symbol_at_every_size() {
+        for n in [16_u32, 24, 32, 48, 64, 256] {
+            let rgba = app_icon_rgba(n);
+            assert_eq!(rgba.len(), (n * n * 4) as usize);
+            let px = |x: u32, y: u32| {
+                let i = ((y * n + x) * 4) as usize;
+                [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+            };
+            assert_eq!(px(0, 0)[3], 0, "{n}: corner");
+            assert_eq!(px(n / 2, n - 2)[3], 255, "{n}: tile");
+            let brightest = (0..n).flat_map(|y| (0..n).map(move |x| (x, y))).map(|(x, y)| px(x, y)[0]).max();
+            assert!(brightest.is_some_and(|b| b > 200), "{n}: the white symbol is visible");
+        }
+    }
+
+    /// The title bar shows the bare symbol (as the mock-ups), no tile, inside its box.
+    #[test]
+    fn the_symbol_alone_has_no_tile_and_stays_in_its_box() {
+        let ctx = eframe::egui::Context::default();
+        let rect = Rect::from_min_size(pos2(12.0, 11.0), Vec2::splat(18.0));
+        let output = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| paint_app_symbol(ui.painter(), rect, Color32::WHITE));
+        });
+        let shapes: Vec<_> = output.shapes.iter().map(|c| &c.shape).collect();
+        assert!(!shapes.iter().any(|s| matches!(s, Shape::Rect(r) if r.fill == TILE_FILL)));
+        // Leave out the panel's background.
+        let drawn = shapes
+            .iter()
+            .map(|s| s.visual_bounding_rect())
+            .filter(|r| r.is_positive() && r.width() < 100.0)
+            .fold(Rect::NOTHING, |a, b| a.union(b));
+        assert!(rect.expand(1.0).contains_rect(drawn), "{drawn:?}");
+        assert!(drawn.width() > 12.0, "{drawn:?}");
+    }
 
     #[test]
     fn every_icon_reads_and_stays_on_the_grid() {

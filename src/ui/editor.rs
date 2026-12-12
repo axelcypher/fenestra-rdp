@@ -334,7 +334,7 @@ impl Editor {
             kit::row(ui, "Zertifikat", Some(certificate_help(p.certificate)), None, |ui| {
                 kit::combo(ui, "certificate", certificate_label(p.certificate), 260.0, |ui| {
                     for mode in [CertificateMode::Ask, CertificateMode::Tofu, CertificateMode::Ignore] {
-                        ui.selectable_value(&mut p.certificate, mode, certificate_label(mode));
+                        kit::choice(ui, &mut p.certificate, mode, certificate_label(mode));
                     }
                 });
             });

@@ -151,7 +151,7 @@ impl App {
         match offer(self.restart_pending.is_some(), !self.sessions.is_empty(), available.as_deref()) {
             Offer::Nothing => {}
             Offer::Update(version) => {
-                if kit::icon_text_button(ui, Icon::Download, &format!("Update {version}"))
+                if kit::icon_text_button(ui, Icon::Refresh, &format!("Update {version}"))
                     .on_hover_text("Neue Version ansehen")
                     .clicked()
                 {
@@ -201,7 +201,7 @@ impl App {
                     let selected = interval_label(settings.interval_hours);
                     kit::combo(ui, "update-interval", &selected, 180.0, |ui| {
                         for (hours, label) in INTERVALS {
-                            changed |= ui.selectable_value(&mut settings.interval_hours, hours, label).changed();
+                            changed |= kit::choice(ui, &mut settings.interval_hours, hours, label).changed();
                         }
                     });
                 });
@@ -386,7 +386,7 @@ impl App {
 
 /// *Neu starten*, usable once no connection runs; whether it was clicked.
 fn restart_button(ui: &mut egui::Ui, usable: bool) -> bool {
-    ui.add_enabled_ui(usable, |ui| kit::primary(ui, "Neu starten"))
+    ui.add_enabled_ui(usable, |ui| kit::action(ui, Kind::Primary, Some(Icon::Refresh), "Neu starten", ""))
         .inner
         .on_hover_text("Fenestra mit der neuen Version neu starten")
         .on_disabled_hover_text("Erst alle Verbindungen trennen")

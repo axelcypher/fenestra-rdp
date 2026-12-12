@@ -22,14 +22,14 @@ pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str) {
     });
 }
 
-/// The title of a group of rows.
+/// The head of a group of rows: 12/600 in the secondary colour.
 pub fn section_title(ui: &mut Ui, title: &str) {
-    ui.add_space(14.0);
-    ui.label(RichText::new(title).size(theme::SECTION_SIZE).family(theme::semibold()).color(palette().text));
+    ui.add_space(GROUP_GAP + 4.0);
+    ui.label(RichText::new(title).size(theme::SMALL_SIZE).family(theme::semibold()).color(palette().weak));
     ui.add_space(2.0);
 }
 
-/// The frame of a card: white at 4 % with a fine edge, corners 12.
+/// The frame of a card: white at 4 % with a fine edge, corners 8.
 fn card_frame(margin: Margin) -> egui::Frame {
     let p = palette();
     egui::Frame::new()
@@ -41,7 +41,7 @@ fn card_frame(margin: Margin) -> egui::Frame {
 
 /// A card of settings.
 pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<R> {
-    card_frame(Margin::symmetric(16, 8)).show(ui, |ui| {
+    card_frame(Margin::symmetric(14, 6)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         add(ui)
     })
@@ -92,7 +92,9 @@ pub fn single_click(response: &Response) -> bool {
 /// A row of a card: the label in a column of [`LABEL_WIDTH`], the field to its right, a help line
 /// or a problem below the field.
 pub fn row(ui: &mut Ui, label: &str, help: Option<&str>, problem: Option<&str>, add: impl FnOnce(&mut Ui)) {
-    ui.add_space(4.0);
+    // At least ROW_HEIGHT: the controls with room above and below.
+    let room = (theme::ROW_HEIGHT - theme::INPUT_HEIGHT) / 2.0;
+    ui.add_space(room - ui.spacing().item_spacing.y);
     ui.horizontal_top(|ui| {
         // A long label wraps inside its column; its first line sits level with the controls.
         ui.allocate_ui_with_layout(
@@ -119,7 +121,7 @@ pub fn row(ui: &mut Ui, label: &str, help: Option<&str>, problem: Option<&str>, 
             }
         });
     });
-    ui.add_space(4.0);
+    ui.add_space(room - ui.spacing().item_spacing.y);
 }
 
 /// A single-line text field as high as the other input widgets ([`theme::INPUT_HEIGHT`]), with
@@ -128,7 +130,7 @@ pub fn field(text: &mut dyn egui::TextBuffer) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text)
         .min_size(Vec2::new(0.0, theme::INPUT_HEIGHT))
         .vertical_align(egui::Align::Center)
-        .margin(Margin::symmetric(10, 2))
+        .margin(Margin::symmetric(theme::FIELD_PADDING, 2))
 }
 
 /// A password field ([`field`] in password mode). egui keeps an undo history with copies of
@@ -147,10 +149,10 @@ pub fn text_area(text: &mut dyn egui::TextBuffer, rows: usize) -> egui::TextEdit
         .desired_rows(rows)
         .desired_width(f32::INFINITY)
         .font(egui::TextStyle::Monospace)
-        .margin(Margin::symmetric(10, 5))
+        .margin(Margin::symmetric(theme::FIELD_PADDING, 5))
 }
 
-/// The frame of a dialog: `#0C0C0C` at 95 %, corners 12, room around the content.
+/// The frame of a dialog: `#0C0C0C` at 95 %, corners 8, room around the content.
 pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
     let p = palette();
     egui::Frame::popup(&ctx.style())
@@ -163,9 +165,17 @@ pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
 /// The dimming behind a dialog.
 pub const DIM: Color32 = Color32::from_black_alpha(115);
 
-/// A dialog over the dimmed window, in [`dialog_frame`].
+/// A dialog in [`dialog_frame`] over the dimmed page. The title bar stays as it is and usable
+/// ([`super::chrome::title_bar`]): the dimming starts below it.
 pub fn modal(ctx: &egui::Context, id: &str) -> egui::Modal {
-    egui::Modal::new(egui::Id::new(id)).frame(dialog_frame(ctx)).backdrop_color(DIM)
+    let mut page = ctx.content_rect();
+    page.min.y += theme::TITLE_HEIGHT;
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("fenestra-dim"))).rect_filled(
+        page,
+        CornerRadius::ZERO,
+        DIM,
+    );
+    egui::Modal::new(egui::Id::new(id)).frame(dialog_frame(ctx)).backdrop_color(Color32::TRANSPARENT)
 }
 
 /// The row of buttons at the end of a dialog.
@@ -274,7 +284,8 @@ pub fn action(ui: &mut Ui, kind: Kind, icon: Option<Icon>, text: &str, tip: &str
         };
         let radius = CornerRadius::same(RADIUS);
         ui.painter().rect(rect, radius, fill, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
-        let mut x = rect.left() + if galley.is_some() { 14.0 } else { (rect.width() - ICON_SIZE) / 2.0 };
+        let mut x =
+            rect.left() + if galley.is_some() { theme::BUTTON_PADDING } else { (rect.width() - ICON_SIZE) / 2.0 };
         if let Some(icon) = icon {
             let r = Rect::from_min_size(egui::pos2(x, rect.center().y - ICON_SIZE / 2.0), Vec2::splat(ICON_SIZE));
             icons::paint(ui.painter(), r, icon, text_color);
@@ -344,8 +355,8 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
         let fill = if response.hovered() { p.surface } else { Color32::TRANSPARENT };
         ui.painter().rect(rect, corner, fill, Stroke::new(1.0_f32, p.line_strong), StrokeKind::Inside);
     }
-    let knob_radius = egui::lerp(5.0..=6.0, t);
-    let knob_x = egui::lerp((rect.left() + 4.0 + 5.0)..=(rect.right() - 3.0 - 6.0), t);
+    let knob_radius = egui::lerp(4.5..=5.5, t);
+    let knob_x = egui::lerp((rect.left() + 4.0 + 4.5)..=(rect.right() - 3.0 - 5.5), t);
     let knob = if *on { p.on_accent } else { p.weak };
     ui.painter().circle_filled(egui::pos2(knob_x, rect.center().y), knob_radius, knob);
     if response.has_focus() {
@@ -476,7 +487,7 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, text: &str, danger: bool) -> R
         egui::TextStyle::Body,
     );
     let width = (10.0 + ICON_SIZE + 10.0 + galley.size().x + 16.0).max(ui.available_width()).max(180.0);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, theme::MENU_ITEM_HEIGHT), Sense::click());
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), text));
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SMALL), p.hover);
@@ -488,6 +499,40 @@ pub fn menu_item(ui: &mut Ui, icon: Option<Icon>, text: &str, danger: bool) -> R
         x += ICON_SIZE + 10.0;
     }
     ui.painter().galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
+    response
+}
+
+/// An entry of a drop-down list that sets `current` to `value`; the chosen one is white at 16 %
+/// with a tick at its end.
+pub fn choice<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, text: &str) -> Response {
+    let p = palette();
+    let selected = *current == value;
+    let galley = WidgetText::from(RichText::new(text).color(p.text)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let width = (10.0 + galley.size().x + 10.0 + ICON_SIZE + 10.0).max(ui.available_width());
+    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(width, theme::MENU_ITEM_HEIGHT), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), selected, text));
+    let fill = if response.hovered() || response.has_focus() {
+        p.hover
+    } else if selected {
+        p.pressed
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(RADIUS_SMALL), fill);
+    ui.painter().galley(egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, p.text);
+    if selected {
+        let tick = Rect::from_center_size(egui::pos2(rect.right() - 10.0 - 7.0, rect.center().y), Vec2::splat(14.0));
+        icons::paint(ui.painter(), tick, Icon::Check, p.text);
+    }
+    if response.clicked() && !selected {
+        *current = value;
+        response.mark_changed();
+    }
     response
 }
 

@@ -192,7 +192,7 @@ einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befe
 * **Design Latinum Glas** (gemeinsames Designsystem aller Latinum-Apps, Windows-Tokens wie
   Cavea): `ui/theme.rs` hält die Farben (Schleier `#161616` zu 72 %, Flächen als Weißstufen 4/8/12/16 %,
   Linien Weiß 10 %, Text `#F2F2F2`/`#A6A6A6`/`#8B8B8B`, Weiß als einziger Akzent, gedämpfte
-  Statusfarben), Größen (Bedienelemente 28 hoch, Ecken 8/12/6) und Schriften (Segoe UI Variable,
+  Statusfarben), Größen nach `groessen.md` des Designsystems (Bedienelemente 26 hoch, Einstellungszeilen ab 40, Ecken 6, Karten und Menüs 8, Seitentitel 18/600, Abschnittsköpfe 12/600) und Schriften (Segoe UI Variable,
   Cascadia Mono). Es gibt nur das dunkle Schema; ein helles Windows ändert nichts.
 * **Bausteine** in `ui/kit.rs`: Knöpfe (primär weiß, normal, Gefahr, ohne Fläche) werden selbst
   gezeichnet, ebenso Schalter, Auswahlkästchen, Optionsfelder, Banner, Fortschritt und Drehring;
@@ -204,13 +204,22 @@ einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befe
   kommt aus denselben Pfaden: `icons::app_icon_rgba` rastert Kachel und Linien für das
   Fenstersymbol, `icons::paint_app` zeichnet es in die Titelleiste.
 * **Eigene Titelleiste** (`ui/chrome.rs`): das Hauptfenster ist ohne Rahmen
-  (`with_decorations(false)`, durchsichtig), Fenestra zeichnet Titelleiste (40 hoch, Knöpfe 46 × 40,
+  (`with_decorations(false)`, durchsichtig), Fenestra zeichnet Titelleiste (36 hoch, Knöpfe 44 × 36,
   Schließen rot) und Ziehkanten selbst. Windows behält die Rahmenstile: Andocken, Alt+F4, das
   Fenstermenü (Rechtsklick auf die Leiste, `platform::show_window_menu`) und der Schatten bleiben.
-  Der eigene Maximieren-Knopf zeigt das Andock-Menü von Windows 11 nicht (hingenommen).
-* **Glas:** ab Windows 11 22H2 legt DWM den verschwommenen Desktop hinter das Fenster
-  (`DWMWA_SYSTEMBACKDROP_TYPE` = Acryl, `platform::set_backdrop`), die Seiten malen den Schleier
-  darüber. Lehnt Windows ab (ältere Version, Fehler) oder ist die Einstellung
+  Der eigene Maximieren-Knopf zeigt das Andock-Menü von Windows 11 nicht (offen: dafür müsste
+  Fenestra `WM_NCHITTEST` mit `HTMAXBUTTON` beantworten, also winits Fensterprozedur umleiten;
+  Win+Z und das Ziehen an den Bildschirmrand gehen). Die Titelleiste liegt in einer eigenen Ebene
+  über Dialogen: ein Dialog dimmt und sperrt nur die Seite, das Fenster bleibt verschieb- und
+  schließbar. Leiste, Fensterknöpfe und Ziehkanten sind keine Tab-Stopps (wie bei Windows;
+  Alt+Leertaste öffnet das Fenstermenü).
+* **Glas:** ab Windows 11 22H2 (Build 22621, per `RtlGetVersion` geprüft; ältere Builds nehmen
+  das Attribut teils an und zeichnen nichts) legt DWM den verschwommenen Desktop hinter das
+  Fenster (`DWMWA_SYSTEMBACKDROP_TYPE` = Acryl, `platform::set_backdrop`), die Seiten malen den
+  Schleier darüber. Der Rahmen wird nicht ins Fenster erweitert (nur 1 px unten für den Schatten):
+  so zeichnet DWM keine eigenen Titelleistenknöpfe hinter den Inhalt; das Acryl wirkt wie bei
+  `window-vibrancy` über das durchsichtige Fenster (winit: `DwmEnableBlurBehindWindow`). Belegt
+  ist das erst mit dem Testbuild unter Windows 11. Lehnt Windows ab (ältere Version, Fehler) oder ist die Einstellung
   `transparent-background` (*Allgemein → Darstellung*) aus, ist das Fenster deckend `#161616`
   (`chrome::Look`). Die Toolbar bleibt deckend (`#0C0C0C` zu 95 %), damit sie über der Sitzung
   lesbar ist.

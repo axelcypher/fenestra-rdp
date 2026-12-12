@@ -1159,7 +1159,7 @@ impl eframe::App for App {
             .exact_height(theme::TITLE_HEIGHT)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(self.look.fill()))
-            .show(ctx, |ui| chrome::title_bar(ui, "Fenestra", self.main_window));
+            .show(ctx, |ui| chrome::title_bar(ui.ctx(), ui.max_rect(), "Fenestra", self.main_window));
         let frame = egui::Frame::new().fill(self.look.fill()).inner_margin(Margin {
             left: theme::EDGE as i8,
             right: theme::EDGE as i8,

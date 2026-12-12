@@ -29,6 +29,16 @@ pub fn http_client() -> Box<dyn crate::update::http::Http> {
 /// A window handle as a number (it is sent between threads).
 pub type Hwnd = isize;
 
+/// The first Windows build whose DWM draws the acrylic backdrop for `DWMWA_SYSTEMBACKDROP_TYPE`
+/// (Windows 11 22H2). Builds before it may accept the attribute and draw nothing, which would leave
+/// the veil over the unblurred desktop.
+pub const ACRYLIC_BUILD: u32 = 22621;
+
+/// Whether Windows build `build` draws the acrylic backdrop.
+pub const fn acrylic_supported(build: u32) -> bool {
+    build >= ACRYLIC_BUILD
+}
+
 /// A rectangle in screen pixels; `right` and `bottom` are exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {

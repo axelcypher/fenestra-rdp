@@ -1,7 +1,7 @@
 //! Latinum's look, the design system *Latinum Glas* (shared by all Latinum apps; the tokens for
 //! Windows are the same as Cavea's): the window is a veil over the blurred desktop (`#161616` at
 //! 72 %), everything on it is a step of white; white is the only accent. Segoe UI Variable 13,
-//! controls 28 px high, corners 8 and 12, line icons ([`super::icons`]).
+//! controls 26 px high, corners 6 and 8 (`groessen.md`), line icons ([`super::icons`]).
 //!
 //! Latinum Glas has one, dark theme: the windows stay dark when Windows is set to light.
 
@@ -119,32 +119,46 @@ pub fn tone_edge(color: Color32) -> Color32 {
     tinted(color.r(), color.g(), color.b(), 0x4d)
 }
 
-/// The height of buttons, fields and lists (Steuerelementhöhe).
-pub const INPUT_HEIGHT: f32 = 28.0;
-/// The height of the title bar and its buttons' width.
-pub const TITLE_HEIGHT: f32 = 40.0;
-pub const TITLE_BUTTON_WIDTH: f32 = 46.0;
-/// Text sizes: Segoe UI Variable Text 13, small 12, large 15 (sections, dialog titles), title 20.
+// Sizes: the shared sizes of Latinum Glas for Windows (`groessen.md` of the design system, the
+// same in every Latinum app).
+
+/// The height of buttons, fields, drop-down lists and icon buttons (26 × 26).
+pub const INPUT_HEIGHT: f32 = 26.0;
+/// The padding of a button's text (a field's is 8).
+pub const BUTTON_PADDING: f32 = 12.0;
+pub const FIELD_PADDING: i8 = 8;
+/// The minimum height of a row of settings (label and control).
+pub const ROW_HEIGHT: f32 = 40.0;
+/// The height of a menu entry.
+pub const MENU_ITEM_HEIGHT: f32 = 28.0;
+/// The height of the title bar and its buttons' width; the app symbol in it.
+pub const TITLE_HEIGHT: f32 = 36.0;
+pub const TITLE_BUTTON_WIDTH: f32 = 44.0;
+pub const TITLE_SYMBOL: f32 = 16.0;
+/// Text sizes: Segoe UI Variable Text 13, small 12; page titles 18/600, card titles and dialog
+/// titles 14/600, section heads 12/600 in the secondary colour.
 pub const BODY_SIZE: f32 = 13.0;
 pub const SMALL_SIZE: f32 = 12.0;
 pub const MONOSPACE_SIZE: f32 = 12.0;
-pub const HEADING_SIZE: f32 = 20.0;
-pub const SECTION_SIZE: f32 = 15.0;
+pub const HEADING_SIZE: f32 = 18.0;
+pub const SECTION_SIZE: f32 = 14.0;
 /// Icons in buttons and lists.
 pub const ICON_SIZE: f32 = 16.0;
-/// Corners: controls and menus 8, windows and cards 12, menu entries 6.
-pub const RADIUS: u8 = 8;
-pub const RADIUS_LARGE: u8 = 12;
-pub const RADIUS_SMALL: u8 = 6;
-/// Spaces.
+/// Corners: controls 6, cards, menus and windows 8, menu entries and small marks 4.
+pub const RADIUS: u8 = 6;
+pub const RADIUS_LARGE: u8 = 8;
+pub const RADIUS_SMALL: u8 = 4;
+/// Spaces (a grid of 4): between controls 8, between cards 12, the page's edge 16.
 pub const ITEM_SPACING: Vec2 = Vec2::new(8.0, 4.0);
 pub const GROUP_GAP: f32 = 12.0;
-pub const EDGE: f32 = 20.0;
+pub const EDGE: f32 = 16.0;
 pub const LABEL_WIDTH: f32 = 180.0;
 /// The widest content column.
 pub const CONTENT_MAX_WIDTH: f32 = 880.0;
 /// The size of a switch.
-pub const SWITCH_SIZE: Vec2 = Vec2::new(36.0, 20.0);
+pub const SWITCH_SIZE: Vec2 = Vec2::new(32.0, 18.0);
+/// The box of a check box and the circle of a radio button.
+pub const MARK_SIZE: f32 = 16.0;
 
 /// The colours of Latinum Glas.
 pub fn palette() -> &'static Palette {
@@ -182,12 +196,13 @@ pub fn styled(mut style: Style) -> Style {
     v.faint_bg_color = p.surface;
     v.code_bg_color = p.raised;
     v.window_corner_radius = CornerRadius::same(RADIUS_LARGE);
-    v.menu_corner_radius = CornerRadius::same(RADIUS);
+    v.menu_corner_radius = CornerRadius::same(RADIUS_LARGE);
     v.window_shadow = Shadow { offset: [0, 18], blur: 48, spread: 0, color: p.shadow };
     v.popup_shadow = Shadow { offset: [0, 12], blur: 32, spread: 0, color: p.shadow };
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     v.selection.bg_fill = p.pressed;
-    v.selection.stroke = Stroke::new(1.0_f32, p.text);
+    // Also the focus frame of text fields: 2 px white, as every focus ring.
+    v.selection.stroke = Stroke::new(2.0_f32, p.accent);
     v.text_cursor.stroke = Stroke::new(1.0_f32, p.accent);
     v.striped = false;
     v.button_frame = true;
@@ -208,7 +223,7 @@ pub fn styled(mut style: Style) -> Style {
     w.open = widget(p.raised, p.accent, p.text, 1.0);
     let s = &mut style.spacing;
     s.item_spacing = ITEM_SPACING;
-    s.button_padding = Vec2::new(14.0, 4.0);
+    s.button_padding = Vec2::new(BUTTON_PADDING, 3.0);
     s.interact_size.y = INPUT_HEIGHT;
     s.indent = 14.0;
     s.icon_width = 16.0;
@@ -396,7 +411,9 @@ mod tests {
     }
 
     /// Every text colour has 4.5:1 against every surface it is drawn on, laid over the window
-    /// without glass (with glass the veil holds the desktop down to about the same).
+    /// without glass and over the veil on a black desktop. Over a bright desktop the veil alone
+    /// keeps 4.5:1 only for the main text (tested below); DWM's acrylic lays its own dark tint and
+    /// the blur under the veil, how dark that ends up is checked on Windows, not here.
     #[test]
     fn text_has_enough_contrast() {
         let p = GLASS;
@@ -415,6 +432,8 @@ mod tests {
                 assert!(contrast(fg, banner) >= 4.5, "{fg:?} on {banner:?}");
             }
         }
+        let bright = over(p.veil, Color32::WHITE);
+        assert!(contrast(p.text, bright) >= 4.5, "{:.2}", contrast(p.text, bright));
         assert!(contrast(p.on_accent, p.accent) >= 4.5);
         assert!(contrast(p.on_accent, p.accent_dark) >= 4.5);
     }

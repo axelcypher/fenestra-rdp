@@ -1,5 +1,5 @@
-//! The frame of the main window in Latinum Glas: Fenestra draws its own title bar (40 px, its
-//! symbol, the title, the window buttons 46 × 40) and edges to resize, so that the glass reaches
+//! The frame of the main window in Latinum Glas: Fenestra draws its own title bar (36 px, its
+//! symbol, the title, the window buttons 44 × 36) and edges to resize, so that the glass reaches
 //! from the top edge to the bottom (`with_decorations(false)`; Windows keeps the frame styles, so
 //! snapping, Alt+F4, the window menu and the shadow stay).
 //!
@@ -47,18 +47,20 @@ pub fn apply_look(window: Option<Hwnd>, wanted: bool) -> Look {
 }
 
 /// What a click in the title bar asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Button {
     Minimize,
     Maximize,
     Close,
 }
 
-/// One window button: 46 × 40, the icon in the secondary colour; under the pointer white at
+/// One window button: 44 × 36, the icon in the secondary colour; under the pointer white at
 /// 12 % (the close button Windows red with a white icon).
 fn window_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, button: Button, tip: &str) -> egui::Response {
     let p = palette();
-    let response = ui.interact(rect, Id::new(("fenestra-window-button", tip)), Sense::click());
+    // Clicks only, no tab stop (see [`title_bar`]); screen readers still get the name.
+    let response = ui.interact(rect, Id::new(("fenestra-window-button", button)), Sense::CLICK);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
     let over = response.hovered();
     let down = response.is_pointer_button_down_on();
     let (fill, color) = match (button, over || down) {
@@ -72,15 +74,31 @@ fn window_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, button: Button, tip:
     response.on_hover_text(tip)
 }
 
-/// Draws the title bar into `ui` (a panel of [`TITLE_HEIGHT`]) and handles moving, double clicks,
-/// the window menu and the window buttons.
-pub fn title_bar(ui: &mut egui::Ui, title: &str, window: Option<Hwnd>) {
+/// Draws the title bar over `rect` (the panel of [`TITLE_HEIGHT`] the caller reserved) and
+/// handles moving, double clicks, the window menu and the window buttons.
+///
+/// It lies in a layer of its own above dialogs: a dialog dims and blocks only the page, the
+/// window can still be moved, minimized or closed. Neither the bar nor its buttons are tab stops
+/// (like the title bar of Windows; Alt+Space opens the window menu, Alt+F4 closes).
+pub fn title_bar(ctx: &egui::Context, rect: Rect, title: &str, window: Option<Hwnd>) {
+    egui::Area::new(Id::new("fenestra-title"))
+        .order(Order::Tooltip)
+        .fixed_pos(rect.min)
+        .movable(false)
+        .sense(Sense::hover())
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.set_clip_rect(rect);
+            bar(ui, rect, title, window);
+        });
+}
+
+fn bar(ui: &mut egui::Ui, rect: Rect, title: &str, window: Option<Hwnd>) {
     let p = palette();
-    let rect = ui.max_rect();
     let ctx = ui.ctx().clone();
     let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
     // The background first: the buttons drawn later lie on top of it and take their own clicks.
-    let bar = ui.interact(rect, Id::new("fenestra-title-bar"), Sense::click_and_drag());
+    let bar = ui.interact(rect, Id::new("fenestra-title-bar"), Sense::CLICK | Sense::DRAG);
     if bar.double_clicked_by(PointerButton::Primary) {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
     } else if bar.drag_started_by(PointerButton::Primary) {
@@ -92,8 +110,9 @@ pub fn title_bar(ui: &mut egui::Ui, title: &str, window: Option<Hwnd>) {
         let (x, y) = screen_pixels(&ctx, pos);
         platform::show_window_menu(h, x, y);
     }
-    let symbol = Rect::from_min_size(egui::pos2(rect.left() + 12.0, rect.center().y - 9.0), Vec2::splat(18.0));
-    icons::paint_app(ui.painter(), symbol);
+    let side = theme::TITLE_SYMBOL;
+    let symbol = Rect::from_min_size(egui::pos2(rect.left() + 12.0, rect.center().y - side / 2.0), Vec2::splat(side));
+    icons::paint_app_symbol(ui.painter(), symbol, p.text);
     ui.painter().text(
         egui::pos2(symbol.right() + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -101,10 +120,7 @@ pub fn title_bar(ui: &mut egui::Ui, title: &str, window: Option<Hwnd>) {
         egui::FontId::new(theme::BODY_SIZE, theme::semibold()),
         p.text,
     );
-    let size = Vec2::new(TITLE_BUTTON_WIDTH, TITLE_HEIGHT);
-    let close = Rect::from_min_size(egui::pos2(rect.right() - size.x, rect.top()), size);
-    let maximize = close.translate(Vec2::new(-size.x, 0.0));
-    let minimize = maximize.translate(Vec2::new(-size.x, 0.0));
+    let [minimize, maximize, close] = button_rects(rect);
     if window_button(ui, minimize, Icon::Minimize, Button::Minimize, "Minimieren").clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
     }
@@ -115,6 +131,15 @@ pub fn title_bar(ui: &mut egui::Ui, title: &str, window: Option<Hwnd>) {
     if window_button(ui, close, Icon::Close, Button::Close, "Schließen").clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Close);
     }
+}
+
+/// Minimize, maximize and close, 44 × 36 each, at the right end of the bar `rect`.
+fn button_rects(rect: Rect) -> [Rect; 3] {
+    let size = Vec2::new(TITLE_BUTTON_WIDTH, TITLE_HEIGHT);
+    let close = Rect::from_min_size(egui::pos2(rect.right() - size.x, rect.top()), size);
+    let maximize = close.translate(Vec2::new(-size.x, 0.0));
+    let minimize = maximize.translate(Vec2::new(-size.x, 0.0));
+    [minimize, maximize, close]
 }
 
 /// `pos` (points in the window) in screen pixels.
@@ -145,7 +170,8 @@ pub fn resize_zones(rect: Rect) -> [(ResizeDirection, Rect, CursorIcon); 8] {
     ]
 }
 
-/// The edges that resize the window (not when it is maximized), on top of everything else.
+/// The edges that resize the window (not when it is maximized), on top of everything else, also
+/// of dialogs. No tab stops.
 pub fn resize_edges(ctx: &egui::Context) {
     let (maximized, fullscreen) =
         ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
@@ -153,12 +179,15 @@ pub fn resize_edges(ctx: &egui::Context) {
         return;
     }
     let rect = ctx.content_rect();
-    egui::Area::new(Id::new("fenestra-resize")).order(Order::Foreground).fixed_pos(rect.min).movable(false).show(
-        ctx,
-        |ui| {
+    egui::Area::new(Id::new("fenestra-resize"))
+        .order(Order::Tooltip)
+        .fixed_pos(rect.min)
+        .movable(false)
+        .sense(Sense::hover())
+        .show(ctx, |ui| {
             // Corners first: they win over the edges they touch.
             for (i, (direction, zone, cursor)) in resize_zones(rect).into_iter().enumerate() {
-                let response = ui.interact(zone, Id::new(("fenestra-resize", i)), Sense::drag());
+                let response = ui.interact(zone, Id::new(("fenestra-resize", i)), Sense::DRAG);
                 if response.hovered() || response.is_pointer_button_down_on() {
                     ctx.set_cursor_icon(cursor);
                 }
@@ -166,8 +195,7 @@ pub fn resize_edges(ctx: &egui::Context) {
                     ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
                 }
             }
-        },
-    );
+        });
 }
 
 #[cfg(test)]
@@ -190,6 +218,86 @@ mod tests {
     fn elsewhere_the_window_is_solid() {
         assert_eq!(apply_look(Some(1), true), Look::Solid);
         assert_eq!(apply_look(None, true), Look::Solid);
+    }
+
+    fn input(events: Vec<egui::Event>) -> egui::RawInput {
+        egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+            events,
+            ..egui::RawInput::default()
+        }
+    }
+
+    /// A context with Fenestra's font families (the bold title).
+    fn context() -> egui::Context {
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, std::path::Path::new("/nonexistent"));
+        ctx
+    }
+
+    /// The main window in short: the title bar, a page with one button, maybe a dialog, the edges.
+    fn window(ctx: &egui::Context, dialog: bool) {
+        egui::TopBottomPanel::top("title")
+            .exact_height(TITLE_HEIGHT)
+            .show(ctx, |ui| title_bar(ui.ctx(), ui.max_rect(), "Fenestra", None));
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = ui.button("Seite");
+        });
+        if dialog {
+            super::super::kit::modal(ctx, "dialog").show(ctx, |ui| {
+                let _ = ui.button("Dialog");
+            });
+        }
+        resize_edges(ctx);
+    }
+
+    fn commands(output: &egui::FullOutput) -> Vec<ViewportCommand> {
+        output.viewport_output.get(&egui::ViewportId::ROOT).map(|v| v.commands.clone()).unwrap_or_default()
+    }
+
+    /// A click on the close button closes, with and without a dialog open: a dialog blocks only
+    /// the page (the mock-ups dim the page, not the title bar).
+    #[test]
+    fn the_title_bar_works_while_a_dialog_is_open() {
+        for dialog in [false, true] {
+            let ctx = context();
+            let at = egui::pos2(800.0 - TITLE_BUTTON_WIDTH / 2.0, TITLE_HEIGHT / 2.0);
+            let press = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = ctx.run(input(vec![]), |c| window(c, dialog));
+            let _ = ctx.run(input(vec![egui::Event::PointerMoved(at)]), |c| window(c, dialog));
+            let _ = ctx.run(input(vec![press(true)]), |c| window(c, dialog));
+            let output = ctx.run(input(vec![press(false)]), |c| window(c, dialog));
+            assert!(commands(&output).contains(&ViewportCommand::Close), "dialog open: {dialog}");
+        }
+    }
+
+    /// Tab goes to the controls of the page only: neither the title bar, its buttons, the edges
+    /// nor their layers are tab stops (none of them would show a focus ring).
+    #[test]
+    fn the_frame_of_the_window_takes_no_tab_focus() {
+        let ctx = context();
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        let _ = ctx.run(input(vec![]), |c| window(c, false));
+        let mut focused = std::collections::HashSet::new();
+        for _ in 0..8 {
+            let _ = ctx.run(input(vec![tab.clone()]), |c| window(c, false));
+            let _ = ctx.run(input(vec![]), |c| window(c, false));
+            if let Some(id) = ctx.memory(|m| m.focused()) {
+                focused.insert(id);
+            }
+        }
+        assert_eq!(focused.len(), 1, "only the button of the page: {focused:?}");
     }
 
     #[test]

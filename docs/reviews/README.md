@@ -33,6 +33,7 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 | Vollbild-Knopf und Taskleiste (PR #4) | 2 | 9.0 | bestanden | [vollbild-taskleiste-attempt-2.md](vollbild-taskleiste-attempt-2.md) |
 | Monitor mit 64×64 gemessen | 1 | 8.4 | nicht bestanden | [monitor-64x64-attempt-1.md](monitor-64x64-attempt-1.md) |
 | Monitor mit 64×64 gemessen | 2 | 8.7 | bestanden | [monitor-64x64-attempt-2.md](monitor-64x64-attempt-2.md) |
+| Aussehen Latinum Glas | 1 | 8.1 | nicht bestanden | [latinum-glas-attempt-1.md](latinum-glas-attempt-1.md) |
 
 ## Offene Punkte
 
@@ -125,3 +126,14 @@ bei jedem Start, die Optionen entscheiden nur, ob die Messung in die geprüfte L
 `/app:` genannt) und M2-N3 (eine unlesbare DPI heißt im Protokoll „unbekannt“). Die Review-Tests
 aus Versuch 2 stecken in den regulären Tests (`args`, `platform`). Offen bleibt die eigentliche
 Ursache.
+
+Aussehen Latinum Glas: nicht bestanden mit 8.1 in Versuch 1 (geprüft auf `5f671f7`). Offen für
+Versuch 2: LG1-M1 (Glas weicht von der Vorgabe ab, Rahmen nur 1 px unten erweitert, keine
+Build-Prüfung; unter Windows 11 22H2+ prüfen und festhalten), LG1-M2 (ein offener Dialog dimmt und
+sperrt die eigene Titelleiste: kein Verschieben, Minimieren oder Schließen) und LG1-M3 (Titelleiste,
+Fensterknöpfe und Ziehkanten sind unsichtbare Tab-Stopps ohne Fokusring und ohne Namen). Dazu die
+niedrigen Befunde LG1-N1 (Symbol in der Titelleiste mit Kachel statt ohne), LG1-N2 (kleine
+Abweichungen von den Mockups, u. a. 1-px-Fokusrahmen der Textfelder), LG1-N3 (Andock-Menü am
+Maximieren-Knopf ohne Entscheidung „hingenommen“), LG1-N4 (keine Tests der Titelleiste und der
+neuen Bausteine) und LG1-N5 (Doku, `CLAUDE.md` „Design wie Tessera“, `Icon::ALL`). Review-Tests:
+`review-tests/latinum-glas_attempt_1.rs` (einer schlägt fehl und belegt LG1-N1).

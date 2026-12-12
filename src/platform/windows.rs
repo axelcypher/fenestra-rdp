@@ -7,6 +7,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Instant;
 
+use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::Foundation::{
     CloseHandle, HANDLE, HANDLE_FLAG_INHERIT, HWND, LPARAM, POINT, PROPERTYKEY, RECT, SetHandleInformation,
     WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
@@ -25,6 +26,7 @@ use windows::Win32::Storage::EnhancedStorage::{
 };
 use windows::Win32::System::Com::StructuredStorage::{PROPVARIANT, PropVariantClear};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
     CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
     EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST,
@@ -674,14 +676,26 @@ pub fn prepare_main_window(h: Hwnd) {
 }
 
 /// Switches DWM's acrylic backdrop (the blurred desktop behind the window, Windows 11 22H2 and
-/// later) on or off; returns whether Windows took it. Older versions refuse the attribute.
+/// later) on or off; returns whether the window has it now. Builds before [`super::ACRYLIC_BUILD`]
+/// get no backdrop (some accept the attribute and draw nothing).
 pub fn set_backdrop(h: Hwnd, on: bool) -> bool {
+    let on = on && super::acrylic_supported(build_number());
     let kind = if on { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
     // SAFETY: the attribute takes a DWM_SYSTEMBACKDROP_TYPE of the size passed.
     unsafe {
         DwmSetWindowAttribute(hwnd(h), DWMWA_SYSTEMBACKDROP_TYPE, (&raw const kind).cast(), size_of_val(&kind) as u32)
     }
     .is_ok()
+        && on
+}
+
+/// Windows' build number, from `RtlGetVersion` (unlike `GetVersionExW` not shimmed for
+/// programs without a manifest); 0 when it fails.
+fn build_number() -> u32 {
+    let mut info = OSVERSIONINFOW { dwOSVersionInfoSize: size_of::<OSVERSIONINFOW>() as u32, ..Default::default() };
+    // SAFETY: `info` is a writable OSVERSIONINFOW whose size field is set, as the call expects.
+    let status = unsafe { RtlGetVersion(&raw mut info) };
+    if status.is_ok() { info.dwBuildNumber } else { 0 }
 }
 
 /// Shows the window menu of `h` (Wiederherstellen, Verschieben, … Schließen) at `x, y` (screen

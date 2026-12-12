@@ -23,10 +23,10 @@ use crate::platform::{self, Hwnd};
 use crate::session::{Control, Phase};
 
 /// The size of the open toolbar and of the handle it shrinks to.
-const OPEN: Vec2 = Vec2::new(452.0, 36.0);
+const OPEN: Vec2 = Vec2::new(424.0, 36.0);
 const HANDLE: Vec2 = Vec2::new(128.0, 8.0);
 /// The lower corners of the toolbar and of the handle (the upper ones touch the session's edge).
-const CORNER: u8 = 10;
+const CORNER: u8 = 8;
 const HANDLE_CORNER: u8 = 6;
 
 /// How long the toolbar stays open after the pointer left it, and after the connection opened.
@@ -237,10 +237,10 @@ impl Toolbar {
     }
 }
 
-/// A flat button of the toolbar (30 × 28): the icon, white at 12 % under the pointer or when `on`.
+/// A flat button of the toolbar (26 × 26): the icon, white at 12 % under the pointer or when `on`.
 fn tool_button(ui: &mut egui::Ui, icon: Icon, tip: &str, color: Color32, on: bool) -> egui::Response {
     let p = palette();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(30.0, 28.0), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(theme::INPUT_HEIGHT), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
     if response.hovered() || on {
         let fill = if response.is_pointer_button_down_on() { p.pressed } else { p.hover };
