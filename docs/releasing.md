@@ -103,12 +103,21 @@ Meldung des Testbuilds sind 48 Stunden ohne Einwand vergangen.
 ## Ein Release machen
 
 1. Auf einem Branch von `dev`: `version` in `Cargo.toml` setzen, `cargo check` (aktualisiert
-   `Cargo.lock`), in `CHANGELOG.md` den Abschnitt `## [Unreleased]` zu `## [X.Y.Z] – JJJJ-MM-TT`
-   machen und darüber einen leeren `## [Unreleased]` anlegen. PR nach `dev`, Review, Merge.
+   `Cargo.lock`), in `CHANGELOG.md` den Abschnitt `## [Unreleased]` zu `## [X.Y.Z] - JJJJ-MM-TT`
+   machen (Bindestrich) und darüber einen leeren `## [Unreleased]` anlegen. PR nach `dev`, Review,
+   Merge. `CHANGELOG.md` ist englisch und folgt [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/):
+   unter einer Version nur `### Added`, `### Changed`, `### Deprecated`, `### Removed`,
+   `### Fixed`, `### Security` in dieser Reihenfolge (leere weglassen), Einträge als `- …`.
 2. PR `dev` → `main`. Die CI prüft im Job *Release check*, dass die Version gültig, größer als
    das letzte Tag und noch nicht vergeben ist und dass `CHANGELOG.md` ihren Abschnitt hat.
 3. Nach grüner CI als Merge-Commit mergen. Der Workflow `release.yml` baut das Zip, setzt das
-   Tag `vX.Y.Z` und veröffentlicht das GitHub-Release mit dem Abschnitt aus `CHANGELOG.md`.
+   Tag `vX.Y.Z` und veröffentlicht das GitHub-Release über den gemeinsamen Baustein
+   `axelcypher/ci-workflows/.github/actions/github-release@v1` der Latinum-Apps. Der Text des
+   Release ist immer der Abschnitt `## [X.Y.Z]` aus `CHANGELOG.md` (ohne die Überschrift); fehlt
+   er oder ist er leer, bricht der Schritt vor dem Veröffentlichen ab. Titel ist das Tag, ein `-`
+   in der Version macht eine Vorabversion, ein zweiter Lauf ergänzt nur fehlende Dateien.
+   Prüfen lässt sich der Text vorher mit `bash release.sh notes X.Y.Z CHANGELOG.md` aus dem
+   Ordner des Bausteins im Repository `ci-workflows`.
    Zum Release gehören `Fenestra-X.Y.Z-windows-x64.zip`, `Fenestra-X.Y.Z-windows-x64.exe` und
    `SHA256SUMS.txt` mit den Prüfsummen beider Dateien. Das Update in Fenestra sucht genau diese
    Namen; ein Release ohne die `.exe` oder ihre Prüfsumme wird nicht angeboten.
