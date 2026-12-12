@@ -3,11 +3,13 @@ name: Release
 # Publishes a release of `main`, the release channel (docs/releasing.md): on a push to `main`
 # (the merged release pull request from `dev`), if the tag v<version> of the version in
 # Cargo.toml does not exist yet, the run builds the zip (package.yml, channel `release`), sets the
-# tag on the pushed commit and publishes the GitHub release with the section of CHANGELOG.md. If
+# tag on the pushed commit and publishes the GitHub release with the section of CHANGELOG.md
+# (shared action github-release of axelcypher/ci-workflows). If
 # the tag exists, the run ends with a notice. A manual run only builds (dry run); it needs the
 # signing secrets, which this workflow passes only on `main`.
 #
-# Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them.
+# Actions are pinned to commit SHAs (the comment names the release); Dependabot updates them. The
+# exception is the shared release action of the Latinum repositories, which follows its tag `v1`.
 
 on:
   push:
@@ -92,19 +94,15 @@ jobs:
             echo "::error::cannot list the tags of origin"
             exit 1
           fi
-      - name: Release text from CHANGELOG.md
-        env:
-          VERSION: ${{ needs.check.outputs.version }}
-        run: ./.github/scripts/release.sh notes "$VERSION" > "$RUNNER_TEMP/notes.md"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: ${{ needs.package.outputs.name }}
           path: dist
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+      # The shared release step of the Latinum apps: the release text is the section
+      # `## [X.Y.Z]` of CHANGELOG.md (the step fails before publishing if it is missing or
+      # empty), a hyphen in the version marks a pre-release, and a second run only adds
+      # missing files.
+      - uses: axelcypher/ci-workflows/.github/actions/github-release@v1
         with:
-          tag_name: ${{ needs.check.outputs.tag }}
-          name: Fenestra ${{ needs.check.outputs.version }}
-          body_path: ${{ runner.temp }}/notes.md
+          tag: ${{ needs.check.outputs.tag }}
           files: dist/*
-          prerelease: ${{ needs.check.outputs.prerelease == 'true' }}
-          fail_on_unmatched_files: true

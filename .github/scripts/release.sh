@@ -6,7 +6,6 @@
 #                                    sets FENESTRA_BUILD for the later steps ($GITHUB_ENV)
 #   release.sh check-pr              the release check of a pull request into `main` (ci.yml)
 #   release.sh check-release         whether a run of release.yml publishes (release.yml)
-#   release.sh notes <version>       the section of CHANGELOG.md for the release text
 #
 # Results are written as `key=value` lines to $GITHUB_OUTPUT (when set) and printed. Needs the
 # whole history and the tags (actions/checkout with `fetch-depth: 0`). Runs with the bash of
@@ -198,21 +197,9 @@ cmd_check_release() {
   output publish true
 }
 
-# The section `## [X.Y.Z]` of CHANGELOG.md without its heading, up to the next `## `.
-cmd_notes() {
-  local version=${1:-}
-  [[ -n "$version" ]] || fail "usage: release.sh notes <version>"
-  awk -v h="## [$version]" '
-    index($0, h) == 1 { inside = 1; next }
-    inside && /^## / { exit }
-    inside { print }
-  ' CHANGELOG.md
-}
-
 case "${1:-}" in
   info) cmd_info "${2:-}" ;;
   check-pr) cmd_check_pr ;;
   check-release) cmd_check_release ;;
-  notes) cmd_notes "${2:-}" ;;
-  *) fail "usage: release.sh info <test|release> | check-pr | check-release | notes <version>" ;;
+  *) fail "usage: release.sh info <test|release> | check-pr | check-release" ;;
 esac
