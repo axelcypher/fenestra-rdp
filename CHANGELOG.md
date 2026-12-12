@@ -7,6 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-12
+
+### Changed
+
+- The app icon is drawn without its dark tile: white lines on a transparent background, with the
+  same margin as in all Latinum apps.
+- The window, the taskbar and the FreeRDP windows show the icon on a transparent background.
+
 ## [0.2.0] - 2026-12-12
 
 First published release; 0.1.0 existed only as a test build.
