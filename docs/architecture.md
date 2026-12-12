@@ -189,11 +189,31 @@ einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befe
 * **Angeheftet ohne eigenes Symbol:** `fenestra.exe` trägt (noch) kein Symbol als Ressource; ein
   angehefteter Knopf zeigt deshalb das Standardsymbol, solange Fenestra nicht läuft. Dafür
   bräuchte der Build einen Ressourcen-Compiler (offen, Review vollbild-taskleiste VT1-N3).
-* **Titelleiste von Windows**, per DWM im Farbton der Seite (dunkel oder hell), statt einer
-  eigenen gezeichneten Titelleiste wie bei Tessera: weniger Code für ein kleines Werkzeug.
-* **Design** wie Tessera: Farben, Größen und Schriften (Segoe UI Variable, Segoe Fluent Icons)
-  sind aus Tesseras Einstellungen übernommen (`ui/theme.rs`). Fehlt die Symbolschrift, zeigen
-  Toolbar und Knöpfe kurze Wörter.
+* **Design Latinum Glas** (gemeinsames Designsystem aller Latinum-Apps, Windows-Tokens wie
+  Cavea): `ui/theme.rs` hält die Farben (Schleier `#161616` zu 72 %, Flächen als Weißstufen 4/8/12/16 %,
+  Linien Weiß 10 %, Text `#F2F2F2`/`#A6A6A6`/`#8B8B8B`, Weiß als einziger Akzent, gedämpfte
+  Statusfarben), Größen (Bedienelemente 28 hoch, Ecken 8/12/6) und Schriften (Segoe UI Variable,
+  Cascadia Mono). Es gibt nur das dunkle Schema; ein helles Windows ändert nichts.
+* **Bausteine** in `ui/kit.rs`: Knöpfe (primär weiß, normal, Gefahr, ohne Fläche) werden selbst
+  gezeichnet, ebenso Schalter, Auswahlkästchen, Optionsfelder, Banner, Fortschritt und Drehring;
+  Seiten und Dialoge nutzen nur diese Bausteine.
+* **Liniensymbole** statt der Symbolschrift: `ui/icons.rs` zeichnet Lucide-artige Pfade
+  (Raster 24, Strich 1,75, runde Enden) als egui-Linien; die Pfade sind SVG-Daten, ein kleiner
+  Parser (M/L/H/V/A/Z) flacht sie ab. Damit braucht Fenestra keine Segoe Fluent Icons mehr, und
+  Toolbar und Knöpfe sehen auf jedem Windows gleich aus. Das App-Symbol (F1, Fenster im Fenster)
+  kommt aus denselben Pfaden: `icons::app_icon_rgba` rastert Kachel und Linien für das
+  Fenstersymbol, `icons::paint_app` zeichnet es in die Titelleiste.
+* **Eigene Titelleiste** (`ui/chrome.rs`): das Hauptfenster ist ohne Rahmen
+  (`with_decorations(false)`, durchsichtig), Fenestra zeichnet Titelleiste (40 hoch, Knöpfe 46 × 40,
+  Schließen rot) und Ziehkanten selbst. Windows behält die Rahmenstile: Andocken, Alt+F4, das
+  Fenstermenü (Rechtsklick auf die Leiste, `platform::show_window_menu`) und der Schatten bleiben.
+  Der eigene Maximieren-Knopf zeigt das Andock-Menü von Windows 11 nicht (hingenommen).
+* **Glas:** ab Windows 11 22H2 legt DWM den verschwommenen Desktop hinter das Fenster
+  (`DWMWA_SYSTEMBACKDROP_TYPE` = Acryl, `platform::set_backdrop`), die Seiten malen den Schleier
+  darüber. Lehnt Windows ab (ältere Version, Fehler) oder ist die Einstellung
+  `transparent-background` (*Allgemein → Darstellung*) aus, ist das Fenster deckend `#161616`
+  (`chrome::Look`). Die Toolbar bleibt deckend (`#0C0C0C` zu 95 %), damit sie über der Sitzung
+  lesbar ist.
 * **Profile werden nach Namen gefunden** (ohne Groß-/Kleinschreibung); `--connect <Name>` nutzt
   dasselbe.
 * **Passwort-Einträge beim Speichern** plant `credentials::PasswordChange` (neu schreiben,

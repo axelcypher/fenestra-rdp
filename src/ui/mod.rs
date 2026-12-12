@@ -1,7 +1,9 @@
 //! The main window: the list of connections, the settings of one connection, the import of a
 //! `.bat` line and the general settings; the toolbars of the running sessions; and updates.
 
+mod chrome;
 mod editor;
+pub mod icons;
 mod kit;
 pub mod theme;
 pub mod toolbar;
@@ -13,9 +15,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use eframe::egui::{self, Margin, RichText, ViewportCommand, ViewportId};
 
+use self::chrome::Look;
 use self::editor::{Action, Editor, MonitorList};
+use self::icons::Icon;
 use self::kit::Tone;
-use self::theme::{icon, palette};
+use self::theme::palette;
 use self::toolbar::{Inbox, Toolbar};
 use crate::config::{Config, DisplayMode, PasswordMode, Profile, Stamp, ToolbarMode};
 use crate::credentials::{self, CredentialStore};
@@ -72,42 +76,23 @@ pub fn run(options: Options) -> eframe::Result<()> {
     let icon = app_icon();
     // Before the first window: FreeRDP's windows join Fenestra's taskbar button.
     platform::set_app_identity(&icon.rgba, icon.width, icon.height);
+    // Fenestra draws its own title bar (`chrome`): the glass reaches from the top edge down.
     let viewport = egui::ViewportBuilder::default()
         .with_title("Fenestra")
         .with_app_id("fenestra")
         .with_inner_size([800.0, 620.0])
         .with_min_inner_size([600.0, 420.0])
+        .with_decorations(false)
+        .with_transparent(true)
         .with_icon(Arc::new(icon));
     let native = eframe::NativeOptions { viewport, centered: true, ..eframe::NativeOptions::default() };
     eframe::run_native("Fenestra", native, Box::new(move |cc| Ok(Box::new(App::new(cc, options)))))
 }
 
-/// The window icon: a light tile with four dark panes (a window, *fenestra*).
+/// The window icon: Fenestra's tile (F1 of the Latinum icons, a window in a window).
 pub fn app_icon() -> egui::IconData {
     const N: u32 = 64;
-    let light = [0xe6, 0xe6, 0xe6, 0xff];
-    let dark = [0x16, 0x16, 0x16, 0xff];
-    let mut rgba = Vec::with_capacity((N * N * 4) as usize);
-    let inside_rounded = |x: f32, y: f32, lo: f32, hi: f32, r: f32| {
-        let cx = x.clamp(lo + r, hi - r);
-        let cy = y.clamp(lo + r, hi - r);
-        (x - cx).powi(2) + (y - cy).powi(2) <= r * r && (lo..=hi).contains(&x) && (lo..=hi).contains(&y)
-    };
-    for y in 0..N {
-        for x in 0..N {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let pane = |v: f32| (14.0..30.0).contains(&v) || (34.0..50.0).contains(&v);
-            let px = if !inside_rounded(fx, fy, 4.0, 60.0, 12.0) {
-                [0, 0, 0, 0]
-            } else if pane(fx) && pane(fy) {
-                dark
-            } else {
-                light
-            };
-            rgba.extend_from_slice(&px);
-        }
-    }
-    egui::IconData { rgba, width: N, height: N }
+    egui::IconData { rgba: icons::app_icon_rgba(N), width: N, height: N }
 }
 
 /// The page shown in the main window.
@@ -202,8 +187,8 @@ struct App {
     inbox: Inbox,
     main_window: Option<Hwnd>,
     minimized_by_us: Arc<AtomicBool>,
-    has_icons: bool,
-    dark: Option<bool>,
+    /// Glass or solid ([`chrome::Look`]).
+    look: Look,
     /// The updater in the background.
     updates: crate::update::updater::Handle,
     /// The confirmation dialog of an update is open.
@@ -229,8 +214,11 @@ impl App {
         if let Some(delay) = platform::double_click_time() {
             cc.egui_ctx.options_mut(|o| o.input_options.max_double_click_delay = delay);
         }
-        let has_icons = theme::install_fonts(&cc.egui_ctx, &theme::windows_font_dir());
+        theme::install_fonts(&cc.egui_ctx, &theme::windows_font_dir());
         let main_window = main_window_handle(cc);
+        if let Some(h) = main_window {
+            platform::prepare_main_window(h);
+        }
         let config_path = crate::config::config_path();
         let (config, config_stamp, config_error) = match config_path.as_deref().map(Config::load_stamped) {
             Some(Ok((config, stamp))) => (config, stamp, None),
@@ -268,12 +256,12 @@ impl App {
             inbox: Arc::new(Mutex::new(Vec::new())),
             main_window,
             minimized_by_us: Arc::new(AtomicBool::new(false)),
-            has_icons,
-            dark: None,
+            look: Look::Solid,
             updates,
             update_dialog: false,
             restart_pending: None,
         };
+        app.look = chrome::apply_look(app.main_window, app.config.transparent_background);
         app.check_program(&cc.egui_ctx);
         if !options.unknown.is_empty() {
             app.notice = Some(Notice::error(format!(
@@ -528,15 +516,12 @@ impl App {
                 control: s.control().clone(),
                 profile: s.profile.clone(),
                 title: s.toolbar_title(),
-                has_icons: self.has_icons,
                 inbox: self.inbox.clone(),
                 main_window: self.main_window,
             };
-            ctx.show_viewport_deferred(
-                toolbar_id(s.id),
-                toolbar::viewport(s.toolbar_title(), self.has_icons),
-                move |ctx, _class| bar.show(ctx),
-            );
+            ctx.show_viewport_deferred(toolbar_id(s.id), toolbar::viewport(s.toolbar_title()), move |ctx, _class| {
+                bar.show(ctx)
+            });
         }
     }
 
@@ -656,21 +641,19 @@ impl App {
     fn list_page(&mut self, ui: &mut egui::Ui) -> Option<ListAction> {
         let mut action = None;
         let p = palette();
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             kit::page_header(ui, "Fenestra", "Verbindungen über FreeRDP");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 let editable = self.config_error.is_none();
-                if kit::icon_button(ui, icon::SETTINGS, "Allgemein", "Allgemeine Einstellungen", self.has_icons)
-                    .clicked()
-                {
+                if kit::icon_button(ui, Icon::Gear, "Allgemeine Einstellungen").clicked() {
                     action = Some(ListAction::General);
                 }
                 self.update_button(ui);
                 ui.add_enabled_ui(editable, |ui| {
-                    if kit::button(ui, "Aus .bat importieren").clicked() {
+                    if kit::icon_text_button(ui, Icon::Download, "Aus .bat importieren").clicked() {
                         action = Some(ListAction::Import);
                     }
-                    if kit::primary(ui, "Neue Verbindung").clicked() {
+                    if kit::action(ui, kit::Kind::Primary, Some(Icon::Plus), "Neue Verbindung", "").clicked() {
                         action = Some(ListAction::New);
                     }
                 });
@@ -691,17 +674,28 @@ impl App {
             let mut close = false;
             kit::notice(ui, n.tone, |ui| {
                 ui.label(n.text.as_str());
+                if self.show_details && !n.details.is_empty() {
+                    let mut text = n.details.join("\n");
+                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                        ui.visuals_mut().text_edit_bg_color = Some(egui::Color32::from_black_alpha(64));
+                        ui.add(kit::text_area(&mut text, 1));
+                    });
+                }
                 ui.horizontal(|ui| {
                     if let Some(name) = &n.password_of
-                        && kit::button(ui, "Passwort ändern").clicked()
+                        && kit::icon_text_button(ui, Icon::Key, "Passwort ändern").clicked()
                         && let Some(i) = self.config.profiles.iter().position(|p| &p.name == name)
                     {
                         action = Some(ListAction::Edit(i));
                         close = true;
                     }
                     if !n.details.is_empty() {
-                        let label = if self.show_details { "Details ausblenden" } else { "Details" };
-                        if kit::button(ui, label).clicked() {
+                        let (icon, label) = if self.show_details {
+                            (Icon::ChevronUp, "Details ausblenden")
+                        } else {
+                            (Icon::ChevronDown, "Details")
+                        };
+                        if kit::icon_text_button(ui, icon, label).clicked() {
                             self.show_details = !self.show_details;
                         }
                     }
@@ -709,16 +703,6 @@ impl App {
                         close = true;
                     }
                 });
-                if self.show_details && !n.details.is_empty() {
-                    let mut text = n.details.join("\n");
-                    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut text)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(f32::INFINITY),
-                        );
-                    });
-                }
             });
             if close {
                 self.notice = None;
@@ -752,49 +736,51 @@ impl App {
                 });
                 let response = kit::clickable_card(ui, |ui| {
                     ui.horizontal(|ui| {
+                        // Room for the buttons on the right; a long description is cut off.
+                        let text_width = (ui.available_width() - 190.0).max(120.0);
                         ui.vertical(|ui| {
+                            ui.set_max_width(text_width);
+                            ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(
                                 RichText::new(&profile.name)
                                     .family(theme::semibold())
                                     .size(theme::SECTION_SIZE)
                                     .color(p.text),
                             );
-                            kit::weak(ui, &describe(profile));
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(describe(profile)).size(theme::SMALL_SIZE).color(p.weak),
+                                )
+                                .truncate(),
+                            );
                             if let Some((state, color)) = &state {
-                                ui.horizontal(|ui| {
-                                    let (dot, _) = ui.allocate_exact_size(egui::Vec2::splat(8.0), egui::Sense::hover());
-                                    ui.painter().circle_filled(dot.center(), 4.0, *color);
-                                    ui.label(RichText::new(state).size(theme::SMALL_SIZE).color(*color));
-                                });
+                                kit::status_dot(ui, state, *color);
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.menu_button(
-                                if self.has_icons {
-                                    RichText::new(icon::MORE.to_string()).family(theme::icons())
-                                } else {
-                                    RichText::new("…")
-                                },
+                            let more = kit::ghost_icon_button(ui, Icon::More, "Weitere Aktionen");
+                            egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).gap(4.0).width(190.0).show(
                                 |ui| {
-                                    if ui.button("Bearbeiten").clicked() {
+                                    if kit::menu_item(ui, Some(Icon::Edit), "Bearbeiten", false).clicked() {
                                         action = Some(ListAction::Edit(i));
                                     }
-                                    if ui.button("Duplizieren").clicked() {
+                                    if kit::menu_item(ui, Some(Icon::Copy), "Duplizieren", false).clicked() {
                                         action = Some(ListAction::Duplicate(i));
                                     }
-                                    if ui.button(RichText::new("Entfernen …").color(p.error)).clicked() {
+                                    kit::menu_separator(ui);
+                                    if kit::menu_item(ui, Some(Icon::Trash), "Entfernen …", true).clicked() {
                                         action = Some(ListAction::AskRemove(i));
                                     }
                                 },
                             );
-                            if kit::icon_button(ui, icon::EDIT, "Bearbeiten", "Einstellungen", self.has_icons).clicked()
-                            {
+                            if kit::icon_button(ui, Icon::Edit, "Einstellungen").clicked() {
                                 action = Some(ListAction::Edit(i));
                             }
                             // *Trennen* takes the place of *Verbinden*: the second click of a
                             // double click on *Verbinden* must not disconnect again.
                             if session.is_some() {
-                                if kit::single_click(&kit::danger(ui, "Trennen")) {
+                                let trennen = kit::action(ui, kit::Kind::Danger, Some(Icon::Close), "Trennen", "");
+                                if kit::single_click(&trennen) {
                                     action = Some(ListAction::Disconnect(profile.name.clone()));
                                 }
                             } else if kit::single_click(&kit::primary(ui, "Verbinden")) {
@@ -836,7 +822,7 @@ impl App {
     fn import_page(&mut self, ui: &mut egui::Ui, text: &mut String) -> Option<Option<Profile>> {
         let mut result = None;
         ui.horizontal(|ui| {
-            if kit::icon_button(ui, icon::BACK, "‹", "Zurück", self.has_icons).clicked() {
+            if kit::icon_button(ui, Icon::Back, "Zurück").clicked() {
                 result = Some(None);
             }
             kit::page_header(
@@ -846,13 +832,7 @@ impl App {
             );
         });
         ui.add_space(theme::GROUP_GAP);
-        ui.add(
-            egui::TextEdit::multiline(text)
-                .desired_rows(4)
-                .desired_width(f32::INFINITY)
-                .font(egui::TextStyle::Monospace)
-                .hint_text(r"start .\freerdp-sdl3.exe /f /v:pc.example.internal /u:user"),
-        );
+        ui.add(kit::text_area(text, 4).hint_text(r"start .\freerdp-sdl3.exe /f /v:pc.example.internal /u:user"));
         let imported = import::import(text);
         if !text.trim().is_empty() {
             ui.add_space(theme::GROUP_GAP);
@@ -884,32 +864,39 @@ impl App {
     fn general_page(&mut self, ui: &mut egui::Ui, path: &mut String) -> bool {
         let mut done = false;
         ui.horizontal(|ui| {
-            if kit::icon_button(ui, icon::BACK, "‹", "Zurück", self.has_icons).clicked() {
+            if kit::icon_button(ui, Icon::Back, "Zurück").clicked() {
                 done = true;
             }
             kit::page_header(ui, "Allgemein", "");
         });
         let mut changed = false;
         let mut minimize = self.config.minimize_on_connect;
+        let mut glass = self.config.transparent_background;
         let mut update = self.config.update.clone();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(theme::CONTENT_MAX_WIDTH));
-            changed |= self.general_sections(ui, path, &mut minimize);
+            changed |= self.general_sections(ui, path, &mut minimize, &mut glass);
             ui.add_space(theme::GROUP_GAP);
             changed |= self.update_section(ui, &mut update);
         });
         if changed || done {
             let configured = (!path.trim().is_empty()).then(|| PathBuf::from(path.trim()));
             let program_changed = configured != self.config.freerdp;
-            if program_changed || minimize != self.config.minimize_on_connect || update != self.config.update {
+            if program_changed
+                || minimize != self.config.minimize_on_connect
+                || glass != self.config.transparent_background
+                || update != self.config.update
+            {
                 let before = self.config.clone();
                 self.config.freerdp = configured;
                 self.config.minimize_on_connect = minimize;
+                self.config.transparent_background = glass;
                 self.config.update = update;
                 if let Err(e) = self.save_config() {
                     self.config = before;
                     self.notice = Some(Notice::error(e));
                 }
+                self.look = chrome::apply_look(self.main_window, self.config.transparent_background);
                 // What is saved counts: after an error, the updater keeps the settings it had.
                 self.updates.configure(self.config.update.clone());
                 if program_changed {
@@ -923,7 +910,13 @@ impl App {
     }
 
     /// The cards of the general settings; returns whether something was changed.
-    fn general_sections(&mut self, ui: &mut egui::Ui, path: &mut String, minimize: &mut bool) -> bool {
+    fn general_sections(
+        &mut self,
+        ui: &mut egui::Ui,
+        path: &mut String,
+        minimize: &mut bool,
+        glass: &mut bool,
+    ) -> bool {
         let mut changed = false;
         kit::section_title(ui, "FreeRDP");
         kit::card(ui, |ui| {
@@ -952,6 +945,18 @@ impl App {
                 changed = true;
             }
         });
+        kit::section_title(ui, "Darstellung");
+        kit::card(ui, |ui| {
+            let help = match (*glass, self.look) {
+                (true, Look::Solid) => {
+                    "Dieses Windows bietet den Effekt nicht (ab Windows 11 22H2); das Fenster bleibt deckend."
+                }
+                _ => "Der Desktop scheint verschwommen durch. Aus: deckender dunkler Hintergrund.",
+            };
+            if kit::switch_row(ui, "Durchscheinender Fensterhintergrund", Some(help), glass) {
+                changed = true;
+            }
+        });
         kit::section_title(ui, "Dateien");
         kit::card(ui, |ui| {
             let shown =
@@ -968,13 +973,9 @@ impl App {
         let Some(prompt) = self.prompt.as_mut() else { return };
         let mut submit = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::new("password-prompt")).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
+        kit::modal(ctx, "password-prompt").show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(
-                RichText::new(format!("Passwort für {}", prompt.profile))
-                    .family(theme::semibold())
-                    .size(theme::SECTION_SIZE),
-            );
+            kit::dialog_title(ui, &format!("Passwort für {}", prompt.profile));
             kit::weak(ui, &prompt.summary);
             ui.add_space(8.0);
             let field = kit::password_field(ui, &mut prompt.secret, f32::INFINITY);
@@ -984,12 +985,12 @@ impl App {
             if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 submit = true;
             }
-            ui.checkbox(&mut prompt.save, "In der Anmeldeinformationsverwaltung speichern");
+            ui.add_space(4.0);
+            kit::checkbox(ui, &mut prompt.save, "In der Anmeldeinformationsverwaltung speichern");
             if let Some(e) = &prompt.error {
                 ui.label(RichText::new(e).size(theme::SMALL_SIZE).color(palette().error));
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            kit::dialog_buttons(ui, |ui| {
                 if kit::primary(ui, "Verbinden").clicked() {
                     submit = true;
                 }
@@ -1039,13 +1040,12 @@ impl App {
             return;
         };
         let mut choice = None;
-        egui::Modal::new(egui::Id::new("remove-profile")).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
+        kit::modal(ctx, "remove-profile").show(ctx, |ui| {
             ui.set_width(380.0);
-            ui.label(RichText::new(format!("„{name}“ entfernen?")).family(theme::semibold()).size(theme::SECTION_SIZE));
+            kit::dialog_title(ui, &format!("„{name}“ entfernen?"));
             kit::weak(ui, "Das gespeicherte Passwort wird ebenfalls entfernt, wenn keine andere Verbindung es nutzt.");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if kit::danger(ui, "Entfernen").clicked() {
+            kit::dialog_buttons(ui, |ui| {
+                if kit::action(ui, kit::Kind::Danger, Some(Icon::Trash), "Entfernen", "").clicked() {
                     choice = Some(true);
                 }
                 if kit::button(ui, "Abbrechen").clicked() {
@@ -1070,17 +1070,14 @@ impl App {
         let mut choice = None;
         // FreeRDP starts in the watcher thread after the check: such a connection ends with Fenestra.
         let checking = self.sessions.iter().any(|s| s.control().state().phase == Phase::Checking);
-        egui::Modal::new(egui::Id::new("quit")).frame(kit::dialog_frame(ctx)).show(ctx, |ui| {
+        kit::modal(ctx, "quit").show(ctx, |ui| {
             ui.set_width(400.0);
-            ui.label(
-                RichText::new("Es sind noch Verbindungen offen").family(theme::semibold()).size(theme::SECTION_SIZE),
-            );
+            kit::dialog_title(ui, "Es sind noch Verbindungen offen");
             kit::weak(ui, "Ohne Fenestra laufen sie weiter, aber ohne Toolbar.");
             if checking {
                 kit::weak(ui, "Eine Verbindung, die noch prüft, ob der Rechner antwortet, startet dann nicht mehr.");
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            kit::dialog_buttons(ui, |ui| {
                 if kit::danger(ui, "Trennen und beenden").clicked() {
                     choice = Some(0);
                 }
@@ -1140,13 +1137,6 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let dark = theme::follow(ctx);
-        if self.dark != Some(dark) {
-            if let Some(h) = self.main_window {
-                platform::style_main_window(h, dark);
-            }
-            self.dark = Some(dark);
-        }
         self.collect_ended(ctx);
         self.handle_inbox();
         if let Some(name) = self.pending_connect.take() {
@@ -1165,7 +1155,17 @@ impl eframe::App for App {
             }
         }
 
-        let frame = egui::Frame::new().fill(palette().bg).inner_margin(Margin::symmetric(theme::EDGE as i8, 14));
+        egui::TopBottomPanel::top("title")
+            .exact_height(theme::TITLE_HEIGHT)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(self.look.fill()))
+            .show(ctx, |ui| chrome::title_bar(ui, "Fenestra", self.main_window));
+        let frame = egui::Frame::new().fill(self.look.fill()).inner_margin(Margin {
+            left: theme::EDGE as i8,
+            right: theme::EDGE as i8,
+            top: 4,
+            bottom: 14,
+        });
         let page = std::mem::replace(&mut self.page, Page::List);
         let page = egui::CentralPanel::default().frame(frame).show(ctx, |ui| match page {
             Page::List => {
@@ -1191,7 +1191,7 @@ impl eframe::App for App {
                 let exe =
                     std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "fenestra.exe".into());
                 editor.running = self.running(&editor.original.name).is_some();
-                match editor.show(ui, &others, &monitors, &program, &exe, self.has_icons) {
+                match editor.show(ui, &others, &monitors, &program, &exe) {
                     Some(Action::Cancel) => Page::List,
                     Some(Action::QueryMonitors) => {
                         self.query_monitors(ctx);
@@ -1255,9 +1255,16 @@ impl eframe::App for App {
         self.remove_window(ctx);
         self.update_window(ctx);
         self.quit_window(ctx);
+        chrome::resize_edges(ctx);
         if !self.sessions.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
+    }
+
+    /// Transparent, so that the glass of the window (or nothing, without glass) shows; the panels
+    /// paint the veil themselves.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
     }
 }
 

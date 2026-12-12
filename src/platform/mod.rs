@@ -440,7 +440,12 @@ mod fallback {
         false
     }
     pub fn restore(_hwnd: Hwnd) {}
-    pub fn style_main_window(_hwnd: Hwnd, _dark: bool) {}
+    pub fn prepare_main_window(_hwnd: Hwnd) {}
+    /// No backdrop: the window stays solid.
+    pub fn set_backdrop(_hwnd: Hwnd, _on: bool) -> bool {
+        false
+    }
+    pub fn show_window_menu(_hwnd: Hwnd, _x: i32, _y: i32) {}
     pub fn open_url(_url: &str) {}
     /// None known: the fallback stays off ([`super::fallback_is_exact`]).
     pub fn monitor_dpis() -> Vec<u32> {

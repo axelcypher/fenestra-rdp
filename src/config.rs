@@ -27,6 +27,9 @@ pub struct Config {
     pub freerdp: Option<PathBuf>,
     /// Whether the main window is minimized while a connection is open.
     pub minimize_on_connect: bool,
+    /// Whether the main window lets the blurred desktop shine through (Windows 11 22H2 and later);
+    /// off: `#161616` (a way out where the glass disturbs).
+    pub transparent_background: bool,
     /// Automatic updates (`[update]`).
     pub update: UpdateSettings,
     /// The connections, in the order they are listed.
@@ -35,7 +38,13 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { freerdp: None, minimize_on_connect: true, update: UpdateSettings::default(), profiles: Vec::new() }
+        Self {
+            freerdp: None,
+            minimize_on_connect: true,
+            transparent_background: true,
+            update: UpdateSettings::default(),
+            profiles: Vec::new(),
+        }
     }
 }
 
@@ -412,6 +421,7 @@ mod tests {
         Config {
             freerdp: Some(PathBuf::from(r"F:\Tools\FreeRDP\freerdp-sdl3.exe")),
             minimize_on_connect: false,
+            transparent_background: false,
             update: UpdateSettings { enabled: false, channel: UpdateChannel::Prerelease, interval_hours: 24 },
             profiles: vec![Profile {
                 name: "Arbeit".into(),
@@ -447,6 +457,7 @@ mod tests {
     fn missing_keys_take_their_defaults() {
         let config = Config::parse("[[profiles]]\nname = \"a\"\nhost = \"h\"\n").unwrap();
         assert!(config.minimize_on_connect);
+        assert!(config.transparent_background);
         assert_eq!(config.update, UpdateSettings::default());
         let p = &config.profiles[0];
         assert_eq!(p.password, PasswordMode::Stored);
@@ -458,9 +469,15 @@ mod tests {
     #[test]
     fn keys_are_written_with_hyphens_like_in_tessera() {
         let text = sample().to_toml().unwrap();
-        for key in
-            ["minimize-on-connect", "extra-args", "dynamic-resolution", "smart-sizing", "home-drive", "interval-hours"]
-        {
+        for key in [
+            "minimize-on-connect",
+            "transparent-background",
+            "extra-args",
+            "dynamic-resolution",
+            "smart-sizing",
+            "home-drive",
+            "interval-hours",
+        ] {
             assert!(text.contains(key), "{key} missing in:\n{text}");
         }
         assert!(!text.contains("extra_args"));

@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use eframe::egui::{self, RichText, Ui};
 
-use super::kit::{self, Tone};
+use super::icons::Icon;
+use super::kit::{self, Kind, Tone};
 use super::theme::{self, palette};
 use crate::config::{
     Audio, CertificateMode, DEFAULT_PORT, DisplayMode, Drive, PasswordMode, Position, Profile, ToolbarMode,
@@ -219,13 +220,12 @@ impl Editor {
         monitors: &MonitorList,
         program: &str,
         exe: &str,
-        has_icons: bool,
     ) -> Option<Action> {
         let mut action = None;
         let problems = self.problems(others);
         let problem = |field: Field| problems.iter().find(|p| p.field == field).map(|p| p.message.as_str());
         ui.horizontal(|ui| {
-            if kit::icon_button(ui, theme::icon::BACK, "‹", "Zurück zur Liste", has_icons).clicked() {
+            if kit::icon_button(ui, Icon::Back, "Zurück zur Liste").clicked() {
                 action = Some(Action::Cancel);
             }
             let title = if self.profile.name.trim().is_empty() { "Neue Verbindung" } else { self.profile.name.trim() };
@@ -236,7 +236,8 @@ impl Editor {
         }
 
         let bottom = egui::TopBottomPanel::bottom("editor-actions")
-            .frame(egui::Frame::new().fill(palette().bg).inner_margin(egui::Margin::symmetric(0, 8)));
+            .show_separator_line(true)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 10)));
         bottom.show_inside(ui, |ui| {
             ui.horizontal(|ui| {
                 let ok = problems.is_empty();
@@ -301,8 +302,8 @@ impl Editor {
             });
             kit::separator(ui);
             kit::row(ui, "Passwort", None, None, |ui| {
-                ui.radio_value(&mut p.password, PasswordMode::Stored, "Gespeichert");
-                ui.radio_value(&mut p.password, PasswordMode::Ask, "Jedes Mal fragen");
+                kit::radio_value(ui, &mut p.password, PasswordMode::Stored, "Gespeichert");
+                kit::radio_value(ui, &mut p.password, PasswordMode::Ask, "Jedes Mal fragen");
             });
             let (tone, text) = self.password_status();
             let color = if tone == Tone::Info && self.profile.password == PasswordMode::Ask {
@@ -331,14 +332,11 @@ impl Editor {
             let p = &mut self.profile;
             kit::separator(ui);
             kit::row(ui, "Zertifikat", Some(certificate_help(p.certificate)), None, |ui| {
-                egui::ComboBox::from_id_salt("certificate")
-                    .selected_text(certificate_label(p.certificate))
-                    .width(260.0)
-                    .show_ui(ui, |ui| {
-                        for mode in [CertificateMode::Ask, CertificateMode::Tofu, CertificateMode::Ignore] {
-                            ui.selectable_value(&mut p.certificate, mode, certificate_label(mode));
-                        }
-                    });
+                kit::combo(ui, "certificate", certificate_label(p.certificate), 260.0, |ui| {
+                    for mode in [CertificateMode::Ask, CertificateMode::Tofu, CertificateMode::Ignore] {
+                        ui.selectable_value(&mut p.certificate, mode, certificate_label(mode));
+                    }
+                });
             });
         });
     }
@@ -354,8 +352,8 @@ impl Editor {
         kit::card(ui, |ui| {
             let d = &mut self.profile.display;
             kit::row(ui, "Modus", None, None, |ui| {
-                ui.radio_value(&mut d.mode, DisplayMode::Fullscreen, "Vollbild");
-                ui.radio_value(&mut d.mode, DisplayMode::Window, "Fenster");
+                kit::radio_value(ui, &mut d.mode, DisplayMode::Fullscreen, "Vollbild");
+                kit::radio_value(ui, &mut d.mode, DisplayMode::Window, "Fenster");
             });
             kit::row(
                 ui,
@@ -366,12 +364,12 @@ impl Editor {
                     ui.add(kit::field(&mut self.monitors).desired_width(120.0).hint_text("z. B. 2"));
                     match monitors {
                         MonitorList::Unknown | MonitorList::Failed(_) => {
-                            if kit::button(ui, "Monitore abfragen").clicked() {
+                            if kit::icon_text_button(ui, Icon::Monitor, "Monitore abfragen").clicked() {
                                 action = Some(Action::QueryMonitors);
                             }
                         }
                         MonitorList::Loading => {
-                            ui.spinner();
+                            kit::spinner(ui);
                         }
                         MonitorList::Loaded(_) => {}
                     }
@@ -384,7 +382,7 @@ impl Editor {
                     for m in list {
                         let mut on = chosen.contains(&m.id);
                         kit::row(ui, "", None, None, |ui| {
-                            if ui.checkbox(&mut on, m.label()).changed() {
+                            if kit::checkbox(ui, &mut on, &m.label()).changed() {
                                 changed = true;
                             }
                         });
@@ -456,9 +454,9 @@ impl Editor {
                 &mut r.clipboard,
             );
             kit::row(ui, "Ton", None, None, |ui| {
-                ui.radio_value(&mut r.audio, Audio::Local, "Hier abspielen");
-                ui.radio_value(&mut r.audio, Audio::Remote, "Am entfernten Rechner");
-                ui.radio_value(&mut r.audio, Audio::Off, "Aus");
+                kit::radio_value(ui, &mut r.audio, Audio::Local, "Hier abspielen");
+                kit::radio_value(ui, &mut r.audio, Audio::Remote, "Am entfernten Rechner");
+                kit::radio_value(ui, &mut r.audio, Audio::Off, "Aus");
             });
             kit::switch_row(ui, "Mikrofon", Some("Das Mikrofon dieses Rechners in der Sitzung."), &mut r.microphone);
             kit::switch_row(ui, "Persönlicher Ordner", Some("Als Laufwerk in der Sitzung."), &mut r.home_drive);
@@ -468,7 +466,7 @@ impl Editor {
                 Some("Name in der Sitzung und lokaler Ordner."),
                 problem(Field::Drives),
                 |ui| {
-                    if kit::button(ui, "Laufwerk hinzufügen").clicked() {
+                    if kit::icon_text_button(ui, Icon::Plus, "Laufwerk hinzufügen").clicked() {
                         r.drives.push(Drive::default());
                     }
                 },
@@ -478,7 +476,7 @@ impl Editor {
                 kit::row(ui, "", None, None, |ui| {
                     ui.add(kit::field(&mut drive.name).desired_width(100.0).hint_text("Name"));
                     ui.add(kit::field(&mut drive.path).desired_width(240.0).hint_text(r"D:\Daten"));
-                    if kit::danger(ui, "Entfernen").clicked() {
+                    if kit::action(ui, Kind::Ghost, Some(Icon::Trash), "", "Laufwerk entfernen").clicked() {
                         remove = Some(i);
                     }
                 });
@@ -494,9 +492,9 @@ impl Editor {
         kit::card(ui, |ui| {
             let t = &mut self.profile.toolbar;
             kit::row(ui, "Während der Verbindung", Some("Oben mittig über der Sitzung."), None, |ui| {
-                ui.radio_value(t, ToolbarMode::AutoHide, "Automatisch ausblenden");
-                ui.radio_value(t, ToolbarMode::Pinned, "Immer zeigen");
-                ui.radio_value(t, ToolbarMode::Off, "Aus");
+                kit::radio_value(ui, t, ToolbarMode::AutoHide, "Automatisch ausblenden");
+                kit::radio_value(ui, t, ToolbarMode::Pinned, "Immer zeigen");
+                kit::radio_value(ui, t, ToolbarMode::Off, "Aus");
             });
         });
     }
@@ -510,12 +508,7 @@ impl Editor {
                 Some("Eines pro Zeile, z. B. /gfx:AVC444"),
                 problem(Field::ExtraArgs),
                 |ui| {
-                    ui.add(
-                        egui::TextEdit::multiline(&mut self.extra)
-                            .desired_rows(3)
-                            .desired_width(360.0)
-                            .font(egui::TextStyle::Monospace),
-                    );
+                    ui.add(kit::text_area(&mut self.extra, 3).desired_width(360.0));
                 },
             );
             kit::separator(ui);
@@ -528,13 +521,7 @@ impl Editor {
                 None,
                 |ui| {
                     let mut shown = line.clone();
-                    ui.add(
-                        egui::TextEdit::multiline(&mut shown)
-                            .desired_rows(2)
-                            .desired_width(420.0)
-                            .font(egui::TextStyle::Monospace)
-                            .interactive(true),
-                    );
+                    ui.add(kit::text_area(&mut shown, 2).desired_width(420.0));
                 },
             );
             if !self.profile.name.trim().is_empty() {
@@ -547,7 +534,7 @@ impl Editor {
                     |ui| {
                         let mut shown = shortcut.clone();
                         ui.add(kit::field(&mut shown).desired_width(360.0).font(egui::TextStyle::Monospace));
-                        if kit::button(ui, "Kopieren").clicked() {
+                        if kit::icon_text_button(ui, Icon::Copy, "Kopieren").clicked() {
                             ui.ctx().copy_text(shortcut.clone());
                         }
                     },
