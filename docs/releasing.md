@@ -97,7 +97,8 @@ Meldung des Testbuilds sind 48 Stunden ohne Einwand vergangen.
 * Minor: neue Funktionen, neue Einstellungen oder Konfigurationsschlüssel, geändertes Verhalten.
 * Major: nur auf Entscheidung des Auftraggebers.
 * Ein Release hebt immer die Version. Eine Version, die schon veröffentlicht wurde, wird nie
-  erneut veröffentlicht. Das erste Release ist `0.1.0`.
+  erneut veröffentlicht. Das erste Release war `0.2.0`: Die Testbuilds liefen als `0.1.0`, ein
+  Release `0.1.0` hätte ihnen das Update nicht angeboten.
 
 ## Ein Release machen
 

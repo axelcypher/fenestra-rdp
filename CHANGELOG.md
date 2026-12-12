@@ -6,6 +6,10 @@ Alle nennenswerten Änderungen an Fenestra. Format nach
 
 ## [Unreleased]
 
+## [0.2.0] – 2026-12-12
+
+Erstes veröffentlichtes Release; 0.1.0 gab es nur als Testbuild.
+
 ### Geändert
 
 - Neues Aussehen nach dem gemeinsamen Designsystem *Latinum Glas*: dunkler Schleier über dem
