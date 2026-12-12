@@ -209,7 +209,10 @@ einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befe
   Fenstermenü (Rechtsklick auf die Leiste, `platform::show_window_menu`) und der Schatten bleiben.
   Der eigene Maximieren-Knopf zeigt das Andock-Menü von Windows 11 nicht (offen: dafür müsste
   Fenestra `WM_NCHITTEST` mit `HTMAXBUTTON` beantworten, also winits Fensterprozedur umleiten;
-  Win+Z und das Ziehen an den Bildschirmrand gehen). Die Titelleiste liegt in einer eigenen Ebene
+  Win+Z und das Ziehen an den Bildschirmrand gehen). Die Ziehkanten (5 px, Ecken 12) entstehen
+  nur, solange der Zeiger auf dem Rand liegt, damit Schließen-Knopf und Titelleiste daneben ihre
+  Klicks behalten; ein Touch-Tipp direkt auf den Rand ohne vorherige Bewegung zieht deshalb nicht
+  (Review latinum-glas-attempt-4, LG4-N1, hingenommen). Die Titelleiste liegt in einer eigenen Ebene
   über Dialogen: ein Dialog dimmt und sperrt nur die Seite, das Fenster bleibt verschieb- und
   schließbar. Leiste, Fensterknöpfe und Ziehkanten sind keine Tab-Stopps (wie bei Windows;
   Alt+Leertaste öffnet das Fenstermenü).

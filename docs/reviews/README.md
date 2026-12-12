@@ -36,6 +36,7 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 | Aussehen Latinum Glas | 1 | 8.1 | nicht bestanden | [latinum-glas-attempt-1.md](latinum-glas-attempt-1.md) |
 | Aussehen Latinum Glas | 2 | 8.4 | nicht bestanden | [latinum-glas-attempt-2.md](latinum-glas-attempt-2.md) |
 | Aussehen Latinum Glas | 3 | 8.8 | bestanden | [latinum-glas-attempt-3.md](latinum-glas-attempt-3.md) |
+| Aussehen Latinum Glas (Nachtrag) | 4 | 8.8 | bestanden | [latinum-glas-attempt-4.md](latinum-glas-attempt-4.md) |
 
 ## Offene Punkte
 
@@ -147,3 +148,16 @@ zwei Stellen). Review-Tests: `review-tests/latinum-glas_attempt_3.rs` (Test zum 
 `chrome`, schlägt auf `305895e` fehl, LG3-N1); `latinum-glas_attempt_2.rs` (beide bestehen, der
 Test der Build-Grenze steckt in den regulären Tests); `latinum-glas_attempt_1.rs` baut nicht mehr,
 sein Inhalt steckt in den regulären Tests (`icons`, `chrome`).
+
+Aussehen Latinum Glas (Nachtrag nach `305895e`): bestanden mit 8.8 in Versuch 4 (geprüft auf
+`0cac411`). Behoben: LG3-N1 (Ziehkanten nur, solange der Zeiger auf dem Rand liegt; Klicks
+neben dem Rand gehen an Schließen und Titelleiste, Test übernommen) und LG3-N2 (kürzere
+Hinweise, alle unter 180 px). Dazu: zwei Dialoge dimmen einmal, gesperrte Knöpfe leuchten
+nicht. Weiter offen: LG3-N3, LG3-N4, Reste von LG1-N3/LG1-N4, Restrisiko LG1-M1/LG2-N3. Neu,
+beide niedrig: LG4-N1 (kommen Bewegung auf den Rand und Druck im selben Frame, etwa bei einem
+Touch-Tipp, geht der Druck verloren; auf `305895e` zog er die Größe) und LG4-N2 (Dimmen und
+gesperrte Knöpfe ohne Test, Kommentar zum Hilfetext beschreibt eine Wirkung, die die Änderung
+nicht hat, Ziehkanten in `docs/architecture.md` nicht nachgezogen). Review-Tests:
+`review-tests/latinum-glas_attempt_4.rs` (zum Einfügen in `chrome`;
+`a_press_that_arrives_with_the_move_still_resizes` schlägt auf `0cac411` fehl, die beiden
+anderen bestehen). Der Review-Test aus Versuch 3 steckt in den regulären Tests.
