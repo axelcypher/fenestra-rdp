@@ -35,6 +35,7 @@ Schweregrade der Befunde: **Hoch** (falsches Verhalten, Datenverlust, Sicherheit
 | Monitor mit 64×64 gemessen | 2 | 8.7 | bestanden | [monitor-64x64-attempt-2.md](monitor-64x64-attempt-2.md) |
 | Aussehen Latinum Glas | 1 | 8.1 | nicht bestanden | [latinum-glas-attempt-1.md](latinum-glas-attempt-1.md) |
 | Aussehen Latinum Glas | 2 | 8.4 | nicht bestanden | [latinum-glas-attempt-2.md](latinum-glas-attempt-2.md) |
+| Aussehen Latinum Glas | 3 | 8.8 | bestanden | [latinum-glas-attempt-3.md](latinum-glas-attempt-3.md) |
 
 ## Offene Punkte
 
@@ -128,19 +129,21 @@ bei jedem Start, die Optionen entscheiden nur, ob die Messung in die geprüfte L
 aus Versuch 2 stecken in den regulären Tests (`args`, `platform`). Offen bleibt die eigentliche
 Ursache.
 
-Aussehen Latinum Glas: nicht bestanden mit 8.4 in Versuch 2 (geprüft auf `02981f7`; Versuch 1
-auf `5f671f7`: 8.1). Behoben für Versuch 2: LG1-M2 (Titelleiste in eigener Ebene über Dialogen,
-Abdunklung nur der Seite, Test), LG1-M3 (keine unsichtbaren Tab-Stopps, Fensterknöpfe mit Namen,
-Test), LG1-N1 (Symbol ohne Kachel, Test) und LG1-N5. Teilweise: LG1-M1 (Glas erst ab Build 22621
-über `RtlGetVersion`, Weg ohne erweiterten Rahmen begründet, deckender Rückfall und Schalter;
-der Nachweis unter Windows 11 22H2+ steht bis zum Testbuild aus), LG1-N2 (offen: „Release-Seite“
-ohne Fläche, Papierkorb beim Laufwerk, Tönung der Leiste „Speichern …“, durchgestrichener Pin),
-LG1-N3 (Doku sagt „offen“, Entscheidung des Auftraggebers fehlt) und LG1-N4 (Tests für Doppelklick,
-Ziehen, Min/Max, maximiert und die Bausteine fehlen). Offen für Versuch 3: LG2-M1 (die Ecken der
-Ziehkanten verlieren gegen die Kanten; an den äußersten Pixeln einer Ecke zieht das Fenster nur in
-einer Richtung), LG2-N1 (Einstellungszeilen 36 statt mindestens 40, Menüeinträge 32 statt 28
-auseinander), LG2-N2 (Knopftext 12 links, 16 rechts), LG2-N3 (Test für `acrylic_supported`,
-Prüfpunkt Glas im Testbuild) und LG2-N4 (Doku `icons::paint_app`, ungenutztes `MARK_SIZE`).
-Review-Tests: `review-tests/latinum-glas_attempt_2.rs` (beide bestehen; dazu die Sonden für die
-privaten Module). `review-tests/latinum-glas_attempt_1.rs` baut nicht mehr, weil
-`icons::paint_app` umbenannt ist; sein Inhalt steckt in den regulären Tests (`icons`, `chrome`).
+Aussehen Latinum Glas: bestanden mit 8.8 in Versuch 3 (geprüft auf `305895e`; Versuch 1 auf
+`5f671f7`: 8.1, Versuch 2 auf `02981f7`: 8.4). Behoben: LG1-M2, LG1-M3, LG1-N1, LG1-N5 (Versuch
+2), LG1-N2 („Release-Seite“ mit Fläche, „Entfernen“ beim Laufwerk, Pin im Ein-Zustand hell; die
+Tönung der Leiste „Speichern …“ ist begründet weggelassen), LG2-M1 (Richtung der Ziehkanten aus
+der Zeigerposition, Ecken bis zum äußersten Pixel, Test), LG2-N1 (Zeilen 40, Menüeinträge 28,
+Test), LG2-N2 (Knopftext 12 auf beiden Seiten) und LG2-N4. Restrisiko: LG1-M1/LG2-N3 (Grenze
+22621 getestet; ob der Desktop unter Windows 11 22H2+ verschwommen durchscheint, zeigt erst der
+Testbuild: im Pull Request als Prüfpunkt nennen und das Ergebnis in `docs/architecture.md`
+nachtragen). Teilweise offen: LG1-N3 (Entscheidung zum Andock-Menü) und LG1-N4 (Tests für
+Doppelklick, Ziehen der Leiste, Min/Max, maximiert, Knopfbreite und die Bausteine). Neu, alle
+niedrig: LG3-N1 (am inneren Rand der Ziehkanten, etwa 1,5 px, geht ein Druck verloren, etwa auf
+„ד bei x = 793.5–795), LG3-N2 (Hinweis „Lösen: Toolbar automatisch ausblenden“ und „Tastatur
+und Maus fangen oder freigeben“ werden im 180 px breiten Feld gekürzt), LG3-N3 (Karten oben und
+unten 6 höher als im Baukasten) und LG3-N4 (Menühöhe nur über den Test selbst gesetzt, Null an
+zwei Stellen). Review-Tests: `review-tests/latinum-glas_attempt_3.rs` (Test zum Einfügen in
+`chrome`, schlägt auf `305895e` fehl, LG3-N1); `latinum-glas_attempt_2.rs` (beide bestehen, der
+Test der Build-Grenze steckt in den regulären Tests); `latinum-glas_attempt_1.rs` baut nicht mehr,
+sein Inhalt steckt in den regulären Tests (`icons`, `chrome`).

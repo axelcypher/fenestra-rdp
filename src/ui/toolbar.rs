@@ -199,7 +199,7 @@ impl Toolbar {
                     self.control.disconnect();
                 }
                 // Pinned: the same pin, lit (white at 12 %), as in the mock-ups.
-                let pin_tip = if pinned { "Lösen: Toolbar automatisch ausblenden" } else { "Toolbar anheften" };
+                let pin_tip = if pinned { "Lösen (automatisch ausblenden)" } else { "Toolbar anheften" };
                 if tool(ui, Icon::Pin, pin_tip, p.text, pinned) {
                     self.control.set_pinned(!pinned);
                 }
@@ -216,7 +216,7 @@ impl Toolbar {
                 if tool(ui, Icon::Refresh, "Neu verbinden", p.text, false) {
                     self.control.reconnect();
                 }
-                if tool(ui, Icon::Keyboard, "Tastatur und Maus fangen oder freigeben", p.text, false) {
+                if tool(ui, Icon::Keyboard, "Eingabe fangen oder freigeben", p.text, false) {
                     self.control.toggle_grab();
                 }
                 if tool(ui, Icon::Minimize, "Sitzung minimieren", p.text, false) {

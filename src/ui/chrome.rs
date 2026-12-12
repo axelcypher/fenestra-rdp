@@ -161,6 +161,16 @@ pub fn resize_strips(rect: Rect) -> [Rect; 4] {
     [zone(l, t, r, t + EDGE), zone(l, b - EDGE, r, b), zone(l, t, l + EDGE, b), zone(r - EDGE, t, r, b)]
 }
 
+/// The direction of the strip `i` of [`resize_strips`] alone.
+fn strip_direction(i: usize) -> (ResizeDirection, CursorIcon) {
+    match i {
+        0 => (ResizeDirection::North, CursorIcon::ResizeVertical),
+        1 => (ResizeDirection::South, CursorIcon::ResizeVertical),
+        2 => (ResizeDirection::West, CursorIcon::ResizeHorizontal),
+        _ => (ResizeDirection::East, CursorIcon::ResizeHorizontal),
+    }
+}
+
 /// The direction a press at `pos` resizes the window `rect` in, and its pointer: within
 /// [`CORNER`] of a corner diagonally (up to the outermost pixel), elsewhere within [`EDGE`] of
 /// an edge along it; `None` inside.
@@ -208,8 +218,12 @@ pub fn resize_edges(ctx: &egui::Context) {
             for (i, strip) in resize_strips(rect).into_iter().enumerate() {
                 let response = ui.interact(strip, Id::new(("fenestra-resize", i)), Sense::DRAG);
                 let over = response.hovered() || response.is_pointer_button_down_on();
-                let Some((direction, cursor)) =
-                    response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| resize_direction(rect, p))
+                // egui hands the pointer to a strip a few pixels before it reaches it: there the
+                // strip's own direction counts, so that no press is lost.
+                let Some((direction, cursor)) = response
+                    .hover_pos()
+                    .or(response.interact_pointer_pos())
+                    .map(|p| resize_direction(rect, p).unwrap_or_else(|| strip_direction(i)))
                 else {
                     continue;
                 };
@@ -369,5 +383,35 @@ mod tests {
                 commands(&output).into_iter().filter(|c| matches!(c, ViewportCommand::BeginResize(_))).collect();
             assert_eq!(resize, vec![ViewportCommand::BeginResize(direction)], "{at:?}");
         }
+    }
+
+    /// A press just inside an edge strip is never lost (taken over from review 3).
+    #[test]
+    fn a_press_next_to_the_edge_is_not_lost() {
+        let cases = [(egui::pos2(794.0, 18.0), "close button"), (egui::pos2(400.0, 5.0), "title bar")];
+        let mut lost = Vec::new();
+        for (at, what) in cases {
+            let ctx = context();
+            let ev = |pos, pressed| egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::default(),
+            };
+            let to = at + Vec2::new(-20.0, 20.0);
+            let _ = ctx.run(input(vec![]), |c| window(c, false));
+            let _ = ctx.run(input(vec![egui::Event::PointerMoved(at)]), |c| window(c, false));
+            let mut all = commands(&ctx.run(input(vec![ev(at, true)]), |c| window(c, false)));
+            if what == "title bar" {
+                all.extend(commands(&ctx.run(input(vec![egui::Event::PointerMoved(to)]), |c| window(c, false))));
+                all.extend(commands(&ctx.run(input(vec![ev(to, false)]), |c| window(c, false))));
+            } else {
+                all.extend(commands(&ctx.run(input(vec![ev(at, false)]), |c| window(c, false))));
+            }
+            if all.is_empty() {
+                lost.push((what, at));
+            }
+        }
+        assert!(lost.is_empty(), "presses that do nothing: {lost:?}");
     }
 }
