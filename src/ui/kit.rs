@@ -93,8 +93,9 @@ pub fn single_click(response: &Response) -> bool {
 /// or a problem below the field.
 pub fn row(ui: &mut Ui, label: &str, help: Option<&str>, problem: Option<&str>, add: impl FnOnce(&mut Ui)) {
     // At least ROW_HEIGHT: the controls with room above and below.
+    // (egui adds the item spacing once after the controls, not after a space.)
     let room = (theme::ROW_HEIGHT - theme::INPUT_HEIGHT) / 2.0;
-    ui.add_space(room - ui.spacing().item_spacing.y);
+    ui.add_space(room);
     ui.horizontal_top(|ui| {
         // A long label wraps inside its column; its first line sits level with the controls.
         ui.allocate_ui_with_layout(
@@ -250,7 +251,13 @@ pub fn action(ui: &mut Ui, kind: Kind, icon: Option<Icon>, text: &str, tip: &str
     });
     let icon_width = if icon.is_some() { ICON_SIZE } else { 0.0 };
     let width = match &galley {
-        Some(g) => 14.0 + icon_width + if icon.is_some() { 6.0 } else { 0.0 } + g.size().x + 14.0,
+        Some(g) => {
+            theme::BUTTON_PADDING
+                + icon_width
+                + if icon.is_some() { 6.0 } else { 0.0 }
+                + g.size().x
+                + theme::BUTTON_PADDING
+        }
         None => theme::INPUT_HEIGHT,
     };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, theme::INPUT_HEIGHT), Sense::click());
@@ -387,11 +394,12 @@ fn marked(ui: &mut Ui, text: &str, kind: WidgetType, selected: bool, paint: impl
         f32::INFINITY,
         egui::TextStyle::Body,
     );
-    let size = Vec2::new(16.0 + 7.0 + galley.size().x, theme::INPUT_HEIGHT.min(22.0).max(galley.size().y));
+    let size = Vec2::new(theme::MARK_SIZE + 7.0 + galley.size().x, theme::INPUT_HEIGHT.min(22.0).max(galley.size().y));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::selected(kind, ui.is_enabled(), selected, text));
     if ui.is_rect_visible(rect) {
-        let mark = Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - 8.0), Vec2::splat(16.0));
+        let side = theme::MARK_SIZE;
+        let mark = Rect::from_min_size(egui::pos2(rect.left(), rect.center().y - side / 2.0), Vec2::splat(side));
         paint(ui, mark, response.hovered());
         let pos = egui::pos2(mark.right() + 7.0, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley(pos, galley, palette().text);
@@ -471,7 +479,8 @@ pub fn combo<R>(
             icons::paint(ui.painter(), r, Icon::ChevronDown, palette().weak);
         })
         .show_ui(ui, |ui| {
-            ui.spacing_mut().button_padding = Vec2::new(10.0, 6.0);
+            // Entries of 28 follow each other without a gap.
+            ui.spacing_mut().item_spacing.y = 0.0;
             add(ui)
         })
 }
@@ -675,6 +684,42 @@ mod tests {
         let _ = ctx.run(input, |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| run(ui));
         });
+    }
+
+    /// Rows of settings are at least 40 apart (`groessen.md`), the first one included, and the
+    /// entries of a menu 28.
+    #[test]
+    fn rows_and_menu_entries_have_the_shared_heights() {
+        let ctx = egui::Context::default();
+        crate::ui::theme::install(&ctx);
+        let mut tops = Vec::new();
+        let mut entries = Vec::new();
+        for _ in 0..2 {
+            tops.clear();
+            entries.clear();
+            frame(&ctx, 0.0, vec![], &mut |ui| {
+                super::card(ui, |ui| {
+                    for label in ["Eins", "Zwei", "Drei"] {
+                        tops.push(ui.cursor().top());
+                        super::row(ui, label, None, None, |ui| {
+                            let _ = super::button(ui, "Knopf");
+                        });
+                    }
+                    tops.push(ui.cursor().top());
+                });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    for text in ["A", "B"] {
+                        entries.push(super::menu_item(ui, None, text, false).rect);
+                    }
+                });
+            });
+        }
+        for pair in tops.windows(2) {
+            assert!(pair[1] - pair[0] >= 40.0 - 0.5, "{tops:?}");
+            assert!(pair[1] - pair[0] <= 40.0 + 0.5, "{tops:?}");
+        }
+        assert_eq!(entries[1].top() - entries[0].top(), 28.0);
     }
 
     fn press(pos: Pos2, pressed: bool) -> Event {

@@ -154,24 +154,44 @@ fn screen_pixels(ctx: &egui::Context, pos: egui::Pos2) -> (i32, i32) {
 const EDGE: f32 = 5.0;
 const CORNER: f32 = 12.0;
 
-/// The zones along the edges of `rect` that resize the window, with their pointer.
-pub fn resize_zones(rect: Rect) -> [(ResizeDirection, Rect, CursorIcon); 8] {
+/// The four strips along the edges of `rect` that resize the window.
+pub fn resize_strips(rect: Rect) -> [Rect; 4] {
     let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
     let zone = |x0: f32, y0: f32, x1: f32, y1: f32| Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
-    [
-        (ResizeDirection::NorthWest, zone(l, t, l + CORNER, t + CORNER), CursorIcon::ResizeNwSe),
-        (ResizeDirection::NorthEast, zone(r - CORNER, t, r, t + CORNER), CursorIcon::ResizeNeSw),
-        (ResizeDirection::SouthWest, zone(l, b - CORNER, l + CORNER, b), CursorIcon::ResizeNeSw),
-        (ResizeDirection::SouthEast, zone(r - CORNER, b - CORNER, r, b), CursorIcon::ResizeNwSe),
-        (ResizeDirection::North, zone(l, t, r, t + EDGE), CursorIcon::ResizeVertical),
-        (ResizeDirection::South, zone(l, b - EDGE, r, b), CursorIcon::ResizeVertical),
-        (ResizeDirection::West, zone(l, t, l + EDGE, b), CursorIcon::ResizeHorizontal),
-        (ResizeDirection::East, zone(r - EDGE, t, r, b), CursorIcon::ResizeHorizontal),
-    ]
+    [zone(l, t, r, t + EDGE), zone(l, b - EDGE, r, b), zone(l, t, l + EDGE, b), zone(r - EDGE, t, r, b)]
+}
+
+/// The direction a press at `pos` resizes the window `rect` in, and its pointer: within
+/// [`CORNER`] of a corner diagonally (up to the outermost pixel), elsewhere within [`EDGE`] of
+/// an edge along it; `None` inside.
+pub fn resize_direction(rect: Rect, pos: egui::Pos2) -> Option<(ResizeDirection, CursorIcon)> {
+    if !rect.contains(pos) {
+        return None;
+    }
+    let near = |d: f32, reach: f32| d < reach;
+    let (left, right) = (pos.x - rect.left(), rect.right() - pos.x);
+    let (top, bottom) = (pos.y - rect.top(), rect.bottom() - pos.y);
+    let on_edge = near(left, EDGE) || near(right, EDGE) || near(top, EDGE) || near(bottom, EDGE);
+    if !on_edge {
+        return None;
+    }
+    let (west, east) = (near(left, CORNER), near(right, CORNER));
+    let (north, south) = (near(top, CORNER), near(bottom, CORNER));
+    Some(match (north, south, west, east) {
+        (true, _, true, _) => (ResizeDirection::NorthWest, CursorIcon::ResizeNwSe),
+        (true, _, _, true) => (ResizeDirection::NorthEast, CursorIcon::ResizeNeSw),
+        (_, true, true, _) => (ResizeDirection::SouthWest, CursorIcon::ResizeNeSw),
+        (_, true, _, true) => (ResizeDirection::SouthEast, CursorIcon::ResizeNwSe),
+        _ if near(top, EDGE) => (ResizeDirection::North, CursorIcon::ResizeVertical),
+        _ if near(bottom, EDGE) => (ResizeDirection::South, CursorIcon::ResizeVertical),
+        _ if near(left, EDGE) => (ResizeDirection::West, CursorIcon::ResizeHorizontal),
+        _ => (ResizeDirection::East, CursorIcon::ResizeHorizontal),
+    })
 }
 
 /// The edges that resize the window (not when it is maximized), on top of everything else, also
-/// of dialogs. No tab stops.
+/// of dialogs. No tab stops. The strips only take the pointer; the direction comes from where it
+/// is ([`resize_direction`]), so overlapping strips cannot pick the wrong one.
 pub fn resize_edges(ctx: &egui::Context) {
     let (maximized, fullscreen) =
         ctx.input(|i| (i.viewport().maximized.unwrap_or(false), i.viewport().fullscreen.unwrap_or(false)));
@@ -185,10 +205,15 @@ pub fn resize_edges(ctx: &egui::Context) {
         .movable(false)
         .sense(Sense::hover())
         .show(ctx, |ui| {
-            // Corners first: they win over the edges they touch.
-            for (i, (direction, zone, cursor)) in resize_zones(rect).into_iter().enumerate() {
-                let response = ui.interact(zone, Id::new(("fenestra-resize", i)), Sense::DRAG);
-                if response.hovered() || response.is_pointer_button_down_on() {
+            for (i, strip) in resize_strips(rect).into_iter().enumerate() {
+                let response = ui.interact(strip, Id::new(("fenestra-resize", i)), Sense::DRAG);
+                let over = response.hovered() || response.is_pointer_button_down_on();
+                let Some((direction, cursor)) =
+                    response.hover_pos().or(response.interact_pointer_pos()).and_then(|p| resize_direction(rect, p))
+                else {
+                    continue;
+                };
+                if over {
                     ctx.set_cursor_icon(cursor);
                 }
                 if response.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
@@ -301,19 +326,48 @@ mod tests {
     }
 
     #[test]
-    fn the_zones_lie_on_the_edges_and_corners_come_first() {
+    fn the_strips_lie_on_the_edges_and_the_middle_resizes_nothing() {
         let rect = Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 620.0));
-        let zones = resize_zones(rect);
-        for (_, zone, _) in &zones {
-            assert!(rect.contains_rect(*zone));
-            let near_edge = zone.left() <= rect.left() + EDGE
-                || zone.right() >= rect.right() - EDGE
-                || zone.top() <= rect.top() + EDGE
-                || zone.bottom() >= rect.bottom() - EDGE;
-            assert!(near_edge, "{zone:?}");
+        for strip in resize_strips(rect) {
+            assert!(rect.contains_rect(strip));
+            assert!(strip.width() <= EDGE || strip.height() <= EDGE, "{strip:?}");
         }
-        assert_eq!(zones[0].0, ResizeDirection::NorthWest);
-        // The middle of the window resizes nothing.
-        assert!(zones.iter().all(|(_, z, _)| !z.contains(rect.center())));
+        assert_eq!(resize_direction(rect, rect.center()), None);
+        assert_eq!(resize_direction(rect, egui::pos2(20.0, 20.0)), None, "inside a corner square, off the edge");
+        assert_eq!(resize_direction(rect, egui::pos2(900.0, 10.0)), None, "outside");
+        // Along an edge, 11 px from the corner: still the corner.
+        assert_eq!(resize_direction(rect, egui::pos2(11.0, 1.0)).map(|d| d.0), Some(ResizeDirection::NorthWest));
+        assert_eq!(resize_direction(rect, egui::pos2(13.0, 1.0)).map(|d| d.0), Some(ResizeDirection::North));
+    }
+
+    /// A press at a point resizes in the direction of the zone there; at the outermost pixels of a
+    /// corner that is the corner, not one of its edges.
+    #[test]
+    fn a_press_on_the_edge_resizes_in_its_direction() {
+        let cases = [
+            (egui::pos2(1.0, 1.0), ResizeDirection::NorthWest),
+            (egui::pos2(798.0, 2.0), ResizeDirection::NorthEast),
+            (egui::pos2(1.0, 598.0), ResizeDirection::SouthWest),
+            (egui::pos2(799.0, 599.0), ResizeDirection::SouthEast),
+            (egui::pos2(400.0, 1.0), ResizeDirection::North),
+            (egui::pos2(1.0, 300.0), ResizeDirection::West),
+            (egui::pos2(798.0, 300.0), ResizeDirection::East),
+            (egui::pos2(400.0, 598.0), ResizeDirection::South),
+        ];
+        for (at, direction) in cases {
+            let ctx = context();
+            let press = egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::default(),
+            };
+            let _ = ctx.run(input(vec![]), |c| window(c, false));
+            let _ = ctx.run(input(vec![egui::Event::PointerMoved(at)]), |c| window(c, false));
+            let output = ctx.run(input(vec![press]), |c| window(c, false));
+            let resize: Vec<_> =
+                commands(&output).into_iter().filter(|c| matches!(c, ViewportCommand::BeginResize(_))).collect();
+            assert_eq!(resize, vec![ViewportCommand::BeginResize(direction)], "{at:?}");
+        }
     }
 }

@@ -202,7 +202,7 @@ einem eigenen Thread; die Oberfläche liest nur seinen `Status` und schickt Befe
   Parser (M/L/H/V/A/Z) flacht sie ab. Damit braucht Fenestra keine Segoe Fluent Icons mehr, und
   Toolbar und Knöpfe sehen auf jedem Windows gleich aus. Das App-Symbol (F1, Fenster im Fenster)
   kommt aus denselben Pfaden: `icons::app_icon_rgba` rastert Kachel und Linien für das
-  Fenstersymbol, `icons::paint_app` zeichnet es in die Titelleiste.
+  Fenstersymbol, `icons::paint_app_symbol` zeichnet das Symbol ohne Kachel in die Titelleiste.
 * **Eigene Titelleiste** (`ui/chrome.rs`): das Hauptfenster ist ohne Rahmen
   (`with_decorations(false)`, durchsichtig), Fenestra zeichnet Titelleiste (36 hoch, Knöpfe 44 × 36,
   Schließen rot) und Ziehkanten selbst. Windows behält die Rahmenstile: Andocken, Alt+F4, das

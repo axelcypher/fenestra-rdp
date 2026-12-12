@@ -271,7 +271,7 @@ impl App {
                 {
                     self.updates.check();
                 }
-                if kit::action(ui, Kind::Ghost, Some(Icon::External), "Release-Seite", "").clicked() {
+                if kit::action(ui, Kind::Normal, Some(Icon::External), "Release-Seite", "").clicked() {
                     platform::open_url(RELEASES_PAGE);
                 }
             });

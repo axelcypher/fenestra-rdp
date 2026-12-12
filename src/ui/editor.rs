@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui::{self, RichText, Ui};
 
 use super::icons::Icon;
-use super::kit::{self, Kind, Tone};
+use super::kit::{self, Tone};
 use super::theme::{self, palette};
 use crate::config::{
     Audio, CertificateMode, DEFAULT_PORT, DisplayMode, Drive, PasswordMode, Position, Profile, ToolbarMode,
@@ -237,6 +237,8 @@ impl Editor {
 
         let bottom = egui::TopBottomPanel::bottom("editor-actions")
             .show_separator_line(true)
+            // Separated by a line; the mock-ups' black tint is left out (it would end at the page's
+            // margins).
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 10)));
         bottom.show_inside(ui, |ui| {
             ui.horizontal(|ui| {
@@ -476,7 +478,7 @@ impl Editor {
                 kit::row(ui, "", None, None, |ui| {
                     ui.add(kit::field(&mut drive.name).desired_width(100.0).hint_text("Name"));
                     ui.add(kit::field(&mut drive.path).desired_width(240.0).hint_text(r"D:\Daten"));
-                    if kit::action(ui, Kind::Ghost, Some(Icon::Trash), "", "Laufwerk entfernen").clicked() {
+                    if kit::danger(ui, "Entfernen").on_hover_text("Laufwerk entfernen").clicked() {
                         remove = Some(i);
                     }
                 });

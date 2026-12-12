@@ -39,6 +39,18 @@ pub const fn acrylic_supported(build: u32) -> bool {
     build >= ACRYLIC_BUILD
 }
 
+#[cfg(test)]
+mod acrylic_tests {
+    #[test]
+    fn acrylic_from_windows_11_22h2() {
+        assert!(!super::acrylic_supported(0), "the build could not be read");
+        assert!(!super::acrylic_supported(19045), "Windows 10 22H2");
+        assert!(!super::acrylic_supported(22000), "Windows 11 21H2");
+        assert!(super::acrylic_supported(22621), "Windows 11 22H2");
+        assert!(super::acrylic_supported(26100), "Windows 11 24H2");
+    }
+}
+
 /// A rectangle in screen pixels; `right` and `bottom` are exclusive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {

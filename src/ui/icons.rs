@@ -37,13 +37,12 @@ pub enum Icon {
     Fullscreen,
     Keyboard,
     Pin,
-    Unpin,
     Monitor,
     External,
 }
 
 impl Icon {
-    pub const ALL: [Self; 27] = [
+    pub const ALL: [Self; 26] = [
         Self::Plus,
         Self::Download,
         Self::Refresh,
@@ -68,7 +67,6 @@ impl Icon {
         Self::Fullscreen,
         Self::Keyboard,
         Self::Pin,
-        Self::Unpin,
         Self::Monitor,
         Self::External,
     ];
@@ -119,7 +117,6 @@ impl Icon {
                  M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10"
             }
             Self::Pin => "M9 4h6l-1 6 4 4H6l4-4zM12 14v6",
-            Self::Unpin => "M9 4h6l-1 6 4 4H6l4-4zM12 14v6M4 4l16 16",
             Self::Monitor => {
                 "M5 4H19A2 2 0 0 1 21 6V14A2 2 0 0 1 19 16H5A2 2 0 0 1 3 14V6A2 2 0 0 1 5 4ZM8 20h8M12 16v4"
             }

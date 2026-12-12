@@ -761,6 +761,7 @@ impl App {
                             let more = kit::ghost_icon_button(ui, Icon::More, "Weitere Aktionen");
                             egui::Popup::menu(&more).align(egui::RectAlign::BOTTOM_END).gap(4.0).width(190.0).show(
                                 |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
                                     if kit::menu_item(ui, Some(Icon::Edit), "Bearbeiten", false).clicked() {
                                         action = Some(ListAction::Edit(i));
                                     }
@@ -951,7 +952,7 @@ impl App {
                 (true, Look::Solid) => {
                     "Dieses Windows bietet den Effekt nicht (ab Windows 11 22H2); das Fenster bleibt deckend."
                 }
-                _ => "Der Desktop scheint verschwommen durch. Aus: deckender dunkler Hintergrund.",
+                _ => "Der Desktop scheint verschwommen durch (ab Windows 11 22H2). Aus: deckender dunkler Hintergrund.",
             };
             if kit::switch_row(ui, "Durchscheinender Fensterhintergrund", Some(help), glass) {
                 changed = true;

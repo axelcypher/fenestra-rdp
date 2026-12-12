@@ -198,12 +198,9 @@ impl Toolbar {
                 if tool(ui, Icon::Close, "Verbindung trennen", p.error, false) {
                     self.control.disconnect();
                 }
-                let (pin_glyph, pin_tip) = if pinned {
-                    (Icon::Unpin, "Toolbar automatisch ausblenden")
-                } else {
-                    (Icon::Pin, "Toolbar anheften")
-                };
-                if tool(ui, pin_glyph, pin_tip, p.text, pinned) {
+                // Pinned: the same pin, lit (white at 12 %), as in the mock-ups.
+                let pin_tip = if pinned { "Lösen: Toolbar automatisch ausblenden" } else { "Toolbar anheften" };
+                if tool(ui, Icon::Pin, pin_tip, p.text, pinned) {
                     self.control.set_pinned(!pinned);
                 }
                 if tool(ui, Icon::Gear, "Einstellungen dieser Verbindung", p.text, false) {
